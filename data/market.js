@@ -3,32 +3,32 @@
 // "suggested" values are long-run planning assumptions derived from the latest data,
 // not forecasts. The user chooses whether to apply them.
 window.MARKET_DATA = {
-  "asOf": "2026-11-16",
+  "asOf": "2026-11-23",
   "updatedBy": "github-actions",
   "series": {
     "bankRate": {
       "label": "Bank of England Bank Rate",
       "value": 4,
-      "date": "2026-11-13",
+      "date": "2026-11-20",
       "source": "https://www.bankofengland.co.uk/monetary-policy/the-interest-rate-bank-rate"
     },
     "cpi": {
       "label": "CPI inflation (12 months)",
-      "value": 3.5,
-      "date": "2026-09",
+      "value": 3.6,
+      "date": "2026-10",
       "source": "https://www.ons.gov.uk/economy/inflationandpriceindices/timeseries/d7g7/mm23"
     },
     "gilt10y": {
       "label": "10-year gilt yield",
-      "value": 5.25,
-      "date": "2026-11-12",
+      "value": 5.29,
+      "date": "2026-11-19",
       "source": "https://www.bankofengland.co.uk/statistics/yield-curves"
     }
   },
   "suggested": {
     "inflation": {
       "value": 2.5,
-      "why": "CPI is 3.5% today. Over a long plan inflation has mostly averaged near the Bank of England's 2% target, so the suggestion is 2% plus a third of today's gap above it."
+      "why": "CPI is 3.6% today. Over a long plan inflation has mostly averaged near the Bank of England's 2% target, so the suggestion is 2% plus a third of today's gap above it."
     },
     "cashRate": {
       "value": 3.8,
