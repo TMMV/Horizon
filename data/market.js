@@ -3,13 +3,13 @@
 // "suggested" values are long-run planning assumptions derived from the latest data,
 // not forecasts. The user chooses whether to apply them.
 window.MARKET_DATA = {
-  "asOf": "2026-12-21",
+  "asOf": "2026-12-28",
   "updatedBy": "github-actions",
   "series": {
     "bankRate": {
       "label": "Bank of England Bank Rate",
       "value": 4,
-      "date": "2026-12-18",
+      "date": "2026-12-23",
       "source": "https://www.bankofengland.co.uk/monetary-policy/the-interest-rate-bank-rate"
     },
     "cpi": {
