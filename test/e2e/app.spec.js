@@ -311,7 +311,7 @@ test.describe('Horizon app', () => {
     await expect(page.locator('.tab-list button[data-tab="advice"]')).toHaveAttribute('aria-selected', 'true');
     await go(page, 'home');
     // Present: the money now, then what you have. Goals: the goals first.
-    expect(await page.evaluate(() => [...document.querySelectorAll('#view-present > section')].map(e => e.id))).toEqual(['presentFlow', 'homePortfolio']);
+    expect(await page.evaluate(() => [...document.querySelectorAll('#view-present > section')].map(e => e.id))).toEqual(['presentYear', 'presentFlow', 'homePortfolio']);
     expect(await page.evaluate(() => [...document.querySelectorAll('#view-home > section')].slice(0, 2).map(e => e.id))).toEqual(['ovGoalsCard', 'homeShort']);
     await go(page, 'finances/portfolio');
     const input = page.locator('#asOfBar input[type="date"]');
@@ -1669,7 +1669,7 @@ test.describe('Horizon app', () => {
     await download.saveAs(file);
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
     expect(data.scenarios).toHaveLength(2);
-    expect(Object.keys(data.settings).sort()).toEqual(['confidence', 'flowTable', 'flowView', 'inOutReal', 'inOutView', 'lastSaved', 'realDollars', 'runs', 'seed', 'showTo', 'theme', 'todoDone']);
+    expect(Object.keys(data.settings).sort()).toEqual(['confidence', 'flowTable', 'flowView', 'inOutReal', 'inOutView', 'lastSaved', 'realDollars', 'ruleEquity', 'ruleKind', 'runs', 'seed', 'showTo', 'theme', 'todoDone']);
     expect(data.settings.lastSaved).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     await expect(page.locator('#savedNote')).toContainText('Last saved to a file');
     await expect(page.locator('#view-home')).not.toContainText('Saved to a file');

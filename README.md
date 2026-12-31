@@ -230,7 +230,8 @@ On Windows the browser tests use the installed Microsoft Edge. Elsewhere run
 | `src/scenario-ideas.js` | "What moves your goals" drivers and the ready-made scenario ideas |
 | `src/review.js` | The yearly review: roll forward, expected values, comparison, apply to scenarios |
 | `src/life-wizard.js` | Future costs: the big costs that come with time |
-| `src/sankey.js` | Where the money goes: the flow diagram on Present |
+| `src/sankey.js` | Where the money goes: the flow diagram on Present, and the 50/30/20 rule under it |
+| `src/pots.js` | This year so far: what is saved for each holiday, the house and so on, into ISAs and off the mortgage |
 | `src/levers.js` | The levers, how they change a plan, and goal-by-goal comparisons |
 | `src/chart.js` | Small canvas chart library (stacked columns, bands, lines, areas, tooltips, table view) |
 | `src/app.js` | The interface |

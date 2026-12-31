@@ -4,6 +4,7 @@
 // taken off before it reaches you (tax, pension), the take-home that is left, and where that goes.
 //
 // flows(plan, proj, E) -> { nodes, links, totals }   the money, from the projection's first year
+// rule(flows, { equity, kinds }) -> shares for needs, fun and saving, against 50/30/20
 // svg({ nodes, links }, { width, height, scale, fmt }) -> '<svg …>'   the picture, as SVG text
 //
 // A node is { id, label, col, color, value }; a link is { source, target, value }. Columns run left
@@ -172,16 +173,19 @@
     if (savedAll > 0.5) { node('saving', 'Saving & investing', 2, '--s2'); link('takehome', 'saving', savedAll); }
 
     // The detail: every cost (folded only past 40), interest and what is paid off, and each kind of saving.
-    const items = plan.expenses.filter(e => E.isActive(e, plan, t)).map(e => ({ id: `exp-${e.id}`, label: e.name || 'Spending', value: Math.max(0, E.streamAt(e, plan, t)) }));
+    // `aside`: put aside through the year for a cost that comes once a year or now and then (drawn striped).
+    const budgeted = new Set((plan.reserves || []).filter(x => x.kind === 'budget').map(x => x.expenseId));
+    const items = plan.expenses.filter(e => E.isActive(e, plan, t)).map(e => ({ id: `exp-${e.id}`, label: e.name || 'Spending', value: Math.max(0, E.streamAt(e, plan, t)), aside: e.freq === 'year' || budgeted.has(e.id) }));
     const oneOff = plan.events.filter(e => e.kind === 'expense' && e.year === r.year).reduce((acc, e) => acc + e.amount * (r.deflator || 1), 0) + (r.homeBuy || 0);
-    if (oneOff > 0.5) items.push({ id: 'exp-oneoff', label: 'One-off costs', value: oneOff });
+    if (oneOff > 0.5) items.push({ id: 'exp-oneoff', label: 'One-off costs', value: oneOff, aside: true });
     const listed = items.reduce((acc, x) => acc + x.value, 0);
     if (spending > 0.5) {
       // The list is in today's money; the projection's total has this year's prices and extras.
       const k = listed > 0.5 ? spending / listed : 0;
       const scaled = k > 0 ? items.map(x => ({ ...x, value: x.value * k })) : [{ id: 'exp-all', label: 'Everything', value: spending }];
-      for (const x of fold(scaled, takeHome, 0, 40, 'Smaller costs')) {
-        node(`sp-${x.id}`, x.label, 3, '--s5', { end: true, parts: x.parts });
+      const list = fold(scaled, takeHome, 0, 40, 'Smaller costs');
+      for (const x of [...list.filter(q => !q.aside), ...list.filter(q => q.aside)]) {
+        node(`sp-${x.id}`, x.label, 3, '--s5', { end: true, parts: x.parts, aside: !!x.aside });
         link('spending', `sp-${x.id}`, x.value);
       }
     }
@@ -191,11 +195,34 @@
       if (mortgage - interest > 0.5) { node('repaid', 'Paid off', 3, '--s8', { end: true }); link('mortgage', 'repaid', mortgage - interest); }
     }
     const savers = people.filter(x => plan.accounts.some(a => a.type === 'isa' && a.owner === x.id) || people.length === 1);
-    for (const x of saving) {
-      const label = x.id === 'isa' && savers.length > 1 ? `ISAs (${savers.length === 2 ? 'half each' : `${savers.length} people`})` : x.label;
-      node(`sv-${x.id}`, label, 3, '--s2', { end: true, each: x.id === 'isa' && savers.length > 1 ? x.value / savers.length : 0 });
-      link('saving', `sv-${x.id}`, x.value);
+    // Money building up for a planned cost (repairs in five years) is saving, but already spoken for:
+    // it is shown apart from the rest of the account it is kept in.
+    const KEPT_IN = { isa: 'in the ISA', gia: 'in the general account', cash: 'in cash' };
+    const potsIn = {};
+    for (const s of E.reservesAt(plan, t)) {
+      const acc = s.kind === 'saving' && s.dueYear && plan.accounts.find(a => a.id === s.accountId);
+      if (acc && KEPT_IN[acc.type] && s.perYear > 0.5) (potsIn[acc.type] = potsIn[acc.type] || []).push(s);
     }
+    const split = [], potNodes = [];
+    for (const x of saving) {
+      const each = x.id === 'isa' && savers.length > 1 ? x.value / savers.length : 0;
+      let rest = x.value;
+      const mine = [];
+      for (const s of potsIn[x.id] || []) {
+        const v = Math.min(rest, s.perYear);
+        if (v <= 0.5) continue;
+        rest -= v;
+        mine.push({ id: `sv-pot-${s.id}`, name: s.name, value: v, dueYear: s.dueYear, kept: KEPT_IN[x.id] });
+      }
+      if (mine.length) split.push({ id: x.id, label: ({ isa: savers.length < 2 ? 'ISA' : 'ISAs', gia: 'general account', cash: 'cash savings' })[x.id], total: x.value, each, rest, pots: mine });
+      if (rest > 0.5) {
+        const label = mine.length ? `${x.label}, ${x.id === 'cash' ? 'the rest' : 'to invest'}` : each ? `ISAs (${savers.length === 2 ? 'half each' : `${savers.length} people`})` : x.label;
+        node(`sv-${x.id}`, label, 3, '--s2', { end: true, each: mine.length ? 0 : each });
+        link('saving', `sv-${x.id}`, rest);
+      }
+      potNodes.push(...mine);
+    }
+    for (const q of potNodes) { node(q.id, `${q.name}, ${q.kept}`, 3, '--s2', { end: true, aside: true, pot: q }); link('saving', q.id, q.value); }
 
     // A node's value is what passes through it.
     for (const n of nodes) {
@@ -207,8 +234,59 @@
     const used = nodes.filter(n => kept.has(n.id));
     return {
       nodes: used, links,
-      totals: { coming: sources.reduce((acc, s) => acc + s.value, 0), tax: taxTotal, pension: employee, takeHome, spending, mortgage, saved: savedAll, year: r.year, notYet },
+      totals: { coming: sources.reduce((acc, s) => acc + s.value, 0), tax: taxTotal, pension: employee, takeHome, spending, mortgage, saved: savedAll, year: r.year, notYet, split },
     };
+  }
+
+  // ---------------------------------------------------------------- the 50/30/20 rule of thumb
+
+  // Is a cost a need or fun, from its name? What is not recognised is a need.
+  const FUN = /holiday|travel\b|\btrip|eating out|restaurant|takeaway|take-away|coffee|meal.?kit|hello ?fresh|gousto|streaming|netflix|spotify|subscription|membership|monzo|revolut|starling|pocket money|spending money|charity|donation|gift|birthday|christmas|hobb|nights? out|entertainment|cinema|\bfun\b|extras|treat|\bgym\b|\bsports?\b|garden|\bpub\b|weekend|\bcraft|games?\b/i;
+  const NEED = /insurance|school|nursery|childmind/i;
+  const VAGUE = /^(everything|everything else|everyday spending|spending|living costs|other|anything else|general)\b/i;
+  const kindOf = name => (FUN.test(name) && !NEED.test(name) ? 'fun' : 'need');
+  const keyOf = name => String(name || '').trim().toLowerCase().slice(0, 120);
+
+  // Needs, fun and saving as shares of the money there is to use: the take-home, plus what goes into
+  // pensions from pay, since that is saving too (so it counts on both sides).
+  // o.kinds: { name in lower case: 'need' | 'fun' }, as switched by the user; o.equity: what
+  // the usual payments take off the mortgage counts as saving, and only the interest as a need. The
+  // rule itself has the whole required payment as a need and only overpayments as saving, which is
+  // what 50/30/20 was set against, so that is how it is unless asked.
+  // null when no one is paid: the rule is for a household earning.
+  function rule(f, o = {}) {
+    if (!f.nodes.some(n => n.col === 0 && /^(pay|net|self)-|^inc-earned$/.test(n.id))) return null;
+    const kinds = o.kinds || {};
+    const base = f.totals.takeHome + f.totals.pension;
+    if (!(base > 0.5)) return null;
+    const groups = { need: [], fun: [], save: [] }, items = [];
+    const choose = (n, name) => {
+      const key = keyOf(name), kind = kinds[key] || kindOf(name);
+      const x = { id: n.id, key, label: name, value: n.value, kind };
+      groups[kind].push(x);
+      items.push(x);
+    };
+    for (const n of f.nodes) {
+      if (n.pension) groups.save.push({ id: n.id, label: n.label, value: n.value });
+      else if (n.col !== 3) continue;
+      else if (n.id.startsWith('sp-')) choose(n, n.label);
+      else if (n.pot) choose(n, n.pot.name);
+      else if (n.id === 'interest') groups.need.push({ id: n.id, label: f.nodes.some(q => q.id === 'mortgage' && q.label === 'Mortgage') ? 'Mortgage interest' : 'Loan interest', value: n.value });
+      else if (n.id === 'repaid') groups[o.equity ? 'save' : 'need'].push({ id: n.id, label: f.nodes.some(q => q.id === 'mortgage' && q.label === 'Mortgage') ? 'Mortgage paid off' : 'Loans paid off', value: n.value });
+      else groups.save.push({ id: n.id, label: n.label.replace(/ \(.*\)$|, (to invest|the rest)$/, ''), value: n.value });
+    }
+    const part = (id, name, target) => {
+      const list = groups[id].sort((a, b) => b.value - a.value), value = list.reduce((acc, x) => acc + x.value, 0);
+      return { id, name, target, value, share: value / base, items: list };
+    };
+    const vague = items.filter(x => VAGUE.test(x.label) && !kinds[x.key] && x.value > base * 0.1).sort((a, b) => b.value - a.value)[0] || null;
+    const drawn = (f.nodes.find(n => n.id === 'from-savings') || { value: 0 }).value;
+    // Whole percentages that add up to 100: the ones cut the most are rounded up.
+    const parts = [part('need', 'Needs', 50), part('fun', 'Fun', 30), part('save', 'Saving', 20)];
+    for (const x of parts) x.pct = Math.floor(x.share * 100);
+    const short = Math.round(parts.reduce((acc, x) => acc + x.share, 0) * 100) - parts.reduce((acc, x) => acc + x.pct, 0);
+    parts.slice().sort((a, b) => (b.share * 100 - b.pct) - (a.share * 100 - a.pct)).slice(0, Math.max(0, short)).forEach(x => { x.pct += 1; });
+    return { base, parts, items: items.sort((a, b) => b.value - a.value), vague, drawn };
   }
 
   // ---------------------------------------------------------------- the picture
@@ -274,16 +352,20 @@
     const lastCol = Math.max(...data.nodes.map(n => n.col));
     const parts = [];
     parts.push(`<svg class="sankey" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${L.W} ${L.H}" width="100%" role="img" aria-label="${esc(o.label || 'Where the money goes')}">`);
+    // Money put aside is striped, in the colour it would have. The pictures on one page need ids of their own (o.uid).
+    const stripes = new Map();
+    const striped = c => { if (!stripes.has(c)) stripes.set(c, `${o.uid || 'sk'}-stripe-${stripes.size}`); return `url(#${stripes.get(c)})`; };
+    const defsAt = parts.length;
     for (const p of L.paths) {
       const mx = (p.x0 + p.x1) / 2;
       const d = `M${r1(p.x0)},${r1(p.y0)} C${r1(mx)},${r1(p.y0)} ${r1(mx)},${r1(p.y1)} ${r1(p.x1)},${r1(p.y1)}`;
       const sl = data.nodes.find(n => n.id === p.l.source), tl = data.nodes.find(n => n.id === p.l.target);
-      parts.push(`<path class="sk-link" data-from="${esc(p.l.source)}" data-to="${esc(p.l.target)}" d="${d}" fill="none" stroke="${col(p.color)}" stroke-width="${r1(Math.max(1, p.w))}"><title>${esc(`${sl.label} → ${tl.label}: ${fmt(p.l.value)}`)}</title></path>`);
+      parts.push(`<path class="sk-link${tl.aside ? ' sk-aside' : ''}" data-from="${esc(p.l.source)}" data-to="${esc(p.l.target)}" d="${d}" fill="none" stroke="${tl.aside ? striped(p.color) : col(p.color)}" stroke-width="${r1(Math.max(1, p.w))}"><title>${esc(`${sl.label} → ${tl.label}: ${fmt(p.l.value)}`)}</title></path>`);
     }
     for (const id of Object.keys(L.pos)) {
       const { x, y, h, n } = L.pos[id];
       const title = n.parts && n.parts.length > 1 ? `${n.label}: ${fmt(n.value)} (${n.parts.map(q => `${q.label} ${fmt(q.value)}`).join(', ')})` : `${n.label}: ${fmt(n.value)}`;
-      parts.push(`<g class="sk-node" data-node="${esc(id)}" tabindex="0" role="button" aria-label="${esc(title)}"><rect x="${r1(x)}" y="${r1(y)}" width="${L.nodeW}" height="${r1(h)}" rx="3" fill="${col(n.color)}"><title>${esc(title)}</title></rect>`);
+      parts.push(`<g class="sk-node" data-node="${esc(id)}" tabindex="0" role="button" aria-label="${esc(title)}"><rect x="${r1(x)}" y="${r1(y)}" width="${L.nodeW}" height="${r1(h)}" rx="3" fill="${n.aside ? striped(n.color) : col(n.color)}"${n.aside ? ` stroke="${col(n.color)}"` : ''}><title>${esc(title)}</title></rect>`);
       // Labels: left of the first column, right of the others; the amount under the name when there is room.
       const left = n.col === 0;
       const tx = left ? x - 8 : x + L.nodeW + 8, anchor = left ? 'end' : 'start';
@@ -299,11 +381,12 @@
       }
       parts.push('</g>');
     }
+    if (stripes.size) parts.splice(defsAt, 0, `<defs>${[...stripes].map(([c, id]) => `<pattern id="${esc(id)}" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="4" height="8" fill="${col(c)}"/></pattern>`).join('')}</defs>`);
     parts.push('</svg>');
     return parts.join('');
   }
 
-  const api = { flows, layout, svg, fold, autoHeight };
+  const api = { flows, rule, kindOf, layout, svg, fold, autoHeight };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Sankey = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

@@ -104,7 +104,7 @@ test('the picture: one band per flow, every node labelled with its amount', () =
   const plan = E.normalizePlan(E.defaultPlan());
   const f = S.flows(plan, E.project(plan), E);
   const svg = S.svg(f, { fmt: v => `£${Math.round(v / 12)}` });
-  assert.equal((svg.match(/class="sk-link"/g) || []).length, f.links.length);
+  assert.equal((svg.match(/class="sk-link[ "]/g) || []).length, f.links.length);
   for (const n of f.nodes) assert.ok(svg.includes(n.label.replace(/&/g, '&amp;')), n.label);
   assert.ok(svg.startsWith('<svg') && svg.endsWith('</svg>'));
 });
@@ -144,4 +144,56 @@ test('a fixed rate that ends in a given month: the new rate applies from the pla
   // plan years from September: from next year's plan year, a year sooner.
   assert.ok(sept[1] > yearOnly[1] + 100, `${sept[1]} vs ${yearOnly[1]}`);
   near(sept[0], yearOnly[0]);
+});
+
+test('money put aside is marked, and what is kept in an ISA for a planned cost is split from the rest', () => {
+  const plan = E.clonePlan(E.normalizePlan(E.defaultPlan()));
+  const isa = plan.accounts.find(a => a.type === 'isa');
+  const before = S.flows(plan, E.project(plan), E);
+  assert.ok(before.nodes.find(n => n.label === 'Holidays').aside);
+  assert.ok(!before.nodes.find(n => n.label === 'Groceries').aside);
+  assert.deepEqual(before.totals.split, []);
+  // Yearly costs are listed after the monthly ones.
+  const costs = before.nodes.filter(n => n.id.startsWith('sp-'));
+  assert.equal(costs[costs.length - 1].label, 'Holidays');
+  plan.reserves.push({ id: 'car', name: 'New car fund', kind: 'saving', accountId: isa.id, eventName: 'Replace car', saved: 0 });
+  const p = E.normalizePlan(plan), proj = E.project(p);
+  const f = S.flows(p, proj, E);
+  const pot = f.nodes.find(n => n.id === 'sv-pot-car');
+  assert.equal(pot.label, 'New car fund, in the ISA');
+  assert.ok(pot.aside);
+  const into = E.reservesAt(p, 0).find(r => r.id === 'car').perYear;
+  near(pot.value, Math.min(into, proj.rows[0].toIsa));
+  const rest = f.nodes.find(n => n.id === 'sv-isa');
+  near(pot.value + (rest ? rest.value : 0), proj.rows[0].toIsa);
+  near(f.totals.saved, flowIn(f, 'saving'));
+  // Striped, with ids of its own for each picture on the page.
+  const svg = S.svg(f, { uid: 'one' });
+  assert.ok(svg.includes('<pattern id="one-stripe-0"') && svg.includes('url(#one-stripe-0)'));
+});
+
+test('the 50/30/20 rule: every pound counts once, and pensions are saving on both sides', () => {
+  const plan = E.normalizePlan(E.defaultPlan());
+  const f = S.flows(plan, E.project(plan), E);
+  const r = S.rule(f);
+  const part = id => r.parts.find(x => x.id === id);
+  near(r.base, f.totals.takeHome + f.totals.pension);
+  near(r.parts.reduce((a, x) => a + x.value, 0), r.base);
+  const paid = f.nodes.find(n => n.id === 'repaid').value;
+  near(part('save').value, f.totals.saved + f.totals.pension);
+  assert.equal(r.parts.reduce((a, x) => a + x.pct, 0), 100);
+  assert.deepEqual(part('fun').items.map(x => x.label), ['Holidays']);
+  // The whole mortgage payment is a need, as the rule has it; only its interest when asked.
+  assert.ok(['Mortgage interest', 'Mortgage paid off'].every(l => part('need').items.some(x => x.label === l)));
+  const own = S.rule(f, { equity: true });
+  near(own.parts[2].value, part('save').value + paid);
+  near(own.parts[0].value, part('need').value - paid);
+  // One big line called "Everything else" is pointed out, until it is switched by hand.
+  assert.equal(r.vague.label, 'Everything else');
+  const moved = S.rule(f, { kinds: { 'everything else': 'fun' } });
+  assert.equal(moved.vague, null);
+  assert.ok(moved.parts[1].items.some(x => x.label === 'Everything else'));
+  for (const [name, kind] of [['Eating out & coffee', 'fun'], ['Travel insurance', 'need'], ['Bus, train & taxis', 'need'], ['Birthdays, Christmas & gifts', 'fun'], ['School clubs', 'need'], ['Rent', 'need']]) assert.equal(S.kindOf(name), kind, name);
+  // No one is paid any more: the rule does not apply.
+  assert.equal(S.rule({ ...f, nodes: f.nodes.filter(n => n.col !== 0) }), null);
 });

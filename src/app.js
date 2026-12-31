@@ -10,6 +10,7 @@
   const LW = window.LifeWizard;
   const B = window.Benchmarks;
   const RV = window.Review;
+  const Pots = window.Pots;
   const SI = window.ScenarioIdeas;
   const QS = window.QuickStart;
   const DS = window.Dossier;
@@ -437,6 +438,197 @@
   const pfOpen = new Set();
   const pfClassOpen = new Set();
 
+  // ---- set aside for this year: a box for each holiday, the house and other costs that don't come
+  //      every month, with what the plan has saved for it by today.
+  const yearPots = () => Pots.yearPots(plan(), ws.setAside, today(), E);
+  let potOpen = null;   // the box being edited: { id }, or { fresh: true } for a new one
+  const potSaved = () => { save(); renderPresent(); };
+  // Keep one record (see pots.js); returns what puts things back.
+  function putRecord(rec) {
+    const before = ws.setAside;
+    ws.setAside = E.normalizeSetAside([...before.filter(r => r.id !== rec.id), { on: today(), ...rec, at: new Date().toISOString() }].sort((a, b) => {
+      const at = r => { const i = before.findIndex(q => q.id === r.id); return i < 0 ? before.length : i; };
+      return at(a) - at(b);
+    }));
+    return () => { ws.setAside = before; potSaved(); };
+  }
+  const potFail = err => (text, el) => { err.textContent = text; err.hidden = false; el.focus(); };
+  const potErr = () => h('p', { class: 'hint warn-hint', role: 'alert', hidden: true });
+  const potMoney = input => h('div', { class: 'adorn has-pre' }, h('span', { class: 'pre' }, '£'), input);
+
+  // Change a box: its name and budget, a rough total of what it cost, and whether it is done.
+  function potEditForm(b) {
+    const p = plan();
+    const exp = !b.part && b.kind === 'yearly' ? p.expenses.find(e => e.id === b.ref) : null;
+    const input = (label, value, extra = {}) => h('input', { type: 'text', 'aria-label': label, value, ...extra });
+    const cash = { inputmode: 'decimal', placeholder: '0' };
+    const name = b.part || (exp && !b.rest) ? input('Name', b.name, { maxlength: 60 }) : null;
+    const budget = b.part ? input('Budget', plain(b.budget), cash) : exp && exp.freq === 'year' && !b.rest ? input('Budget', plain(exp.amount), cash) : null;
+    const spent = input('Spent so far', b.spent || b.done ? plain(b.spent) : '', cash);
+    const done = b.kind === 'saving' ? null : h('input', { type: 'checkbox', checked: b.done, 'aria-label': 'Done' });
+    const err = potErr(), fail = potFail(err);
+    const link = (route, label) => h('button', { type: 'button', class: 'linkish', onclick: () => navigate(route) }, label);
+    return h('form', { class: 'pot-form', id: 'potEdit', novalidate: true, onsubmit: e => {
+      e.preventDefault();
+      const label = name ? name.value.trim() : b.name, amount = budget ? parseAmount(budget.value) : b.budget;
+      if (!label) return fail('Give it a name.', name);
+      if (budget && !(amount > 0)) return fail('Type a budget, in pounds.', budget);
+      const paid = Math.max(0, parseAmount(spent.value) || 0), isDone = !!done && done.checked;
+      if (isDone && spent.value.trim() === '') return fail('Type roughly what it cost in all. If it cost nothing, type 0.', spent);
+      const own = b.part ? ws.setAside.find(r => r.id === b.id) : ws.setAside.find(r => !r.label && r.ref === b.ref && r.on >= yearPots().from);
+      let undo = () => {};
+      if (b.part || own || paid > 0 || isDone) undo = putRecord({ ...(own || { id: E.uid(), ref: b.ref }), name: exp && !b.part ? label : b.item, label: b.part ? label : '', amount: b.part ? amount : 0, spent: paid, done: isDone });
+      const planMoved = exp && !b.part && budget && (label !== exp.name || Math.abs(amount - exp.amount) > 0.005);
+      if (planMoved) {
+        const was = [exp.name, exp.amount], res = p.reserves.find(r => r.expenseId === exp.id), back = undo;
+        if (res && res.name === exp.name) res.name = label;
+        exp.name = label; exp.amount = amount;
+        for (const r of ws.setAside) if (r.ref === exp.id) r.name = label;
+        undo = () => { const x = plan().expenses.find(q => q.id === exp.id); if (x) [x.name, x.amount] = was; if (res) { const q = plan().reserves.find(z => z.id === res.id); if (q) q.name = was[0]; } back(); renderPlan(); refresh(); };
+      }
+      potOpen = null;
+      if (planMoved) { renderPlan(); refresh(); } else potSaved();
+      const v = yearPots(), next = v.boxes.find(x => x.ref === b.ref && !x.done && x.id !== b.id), diff = b.budget - paid;
+      toast(isDone && !b.done
+        ? `${label} is done.${next && Math.abs(diff) >= 1 ? (diff > 0 ? ` The ${money(diff)} left over goes to ${next.name}.` : ` The ${money(-diff)} over its budget comes off ${next.name}.`) : ''}`
+        : `${label}: saved.`, { label: 'Undo', run: undo });
+    } },
+      h('h3', {}, `Edit ${b.name}`),
+      h('div', { class: 'fields' },
+        name ? field('Name', name) : null,
+        budget ? field(b.part ? 'Budget' : 'Budget for the year', potMoney(budget)) : null,
+        field(b.kind === 'saving' ? 'Spent from it this year' : 'Spent so far', potMoney(spent), b.kind === 'saving' ? 'A rough figure is fine.' : 'A rough total is fine: a deposit already paid, or all of it once it is done.')),
+      done ? h('label', { class: 'pot-done' }, done, 'Done') : null,
+      err,
+      h('div', { class: 'pot-form-end' },
+        h('button', { type: 'submit', class: 'btn small primary' }, 'Save'),
+        h('button', { type: 'button', class: 'btn small', onclick: () => { potOpen = null; renderYearPots(); } }, 'Cancel'),
+        b.part ? h('button', { type: 'button', class: 'btn small ghost', onclick: () => {
+          const before = ws.setAside;
+          ws.setAside = before.filter(r => r.id !== b.id);
+          potOpen = null;
+          potSaved();
+          toast(`Removed ${b.name}.`, { label: 'Undo', run: () => { ws.setAside = before; potSaved(); } });
+        } }, 'Remove') : null,
+        b.kind === 'saving' ? link('finances/saving', 'What is already put by, and where') : null,
+        b.kind === 'saving' || b.kind === 'oneoff' ? link('finances/spending', 'Its cost and year') : null));
+  }
+
+  // Something new to save for: out of a yearly amount the plan has (another holiday), out of a
+  // monthly figure it was inside, or on top of the plan's spending.
+  function potAddForm() {
+    const p = plan(), v = yearPots();
+    const live = e => !(e.key || '').startsWith('life:') && E.isActive(e, p, 0);
+    const yearly = p.expenses.filter(e => e.freq === 'year' && live(e)), monthly = p.expenses.filter(e => e.freq === 'month' && live(e));
+    const trips = yearly.find(e => /holiday|travel|trip/i.test(e.name));
+    const free = e => { const r = v.boxes.find(b => b.ref === e.id && !b.part); return r && !r.done ? r.budget : 0; };
+    const name = h('input', { type: 'text', maxlength: 60, placeholder: 'e.g. Easter by the sea, Christmas, car service', 'aria-label': 'What are you saving for?' });
+    const amount = h('input', { type: 'text', inputmode: 'decimal', placeholder: '0', 'aria-label': 'How much' });
+    const from = h('select', { 'aria-label': 'Where does the money come from?' },
+      yearly.map(e => h('option', { value: `part:${e.id}`, selected: e === trips }, `“${e.name}”: ${money(free(e))} of ${money(e.amount)} a year not shared out yet`)),
+      h('option', { value: '', selected: !trips }, 'New: every year, on top of what the plan spends'),
+      monthly.map(e => h('option', { value: `in:${e.id}` }, `Every year, already inside “${e.name}” (${money(e.amount)} a month)`)));
+    const err = potErr(), fail = potFail(err);
+    return h('form', { class: 'pot-form', id: 'potNew', novalidate: true, onsubmit: e => {
+      e.preventDefault();
+      const label = name.value.trim(), sum = parseAmount(amount.value), [how, id] = from.value.split(':');
+      if (!label) return fail('Say what it is.', name);
+      if (!(sum > 0)) return fail('Type how much, in pounds.', amount);
+      if (how === 'part') {
+        const src = p.expenses.find(x => x.id === id);
+        const undo = putRecord({ id: E.uid(), ref: id, name: src.name, label, amount: sum, spent: 0, done: false });
+        potOpen = null;
+        potSaved();
+        return toast(`${label}: ${money(sum)} of the “${src.name}” money.`, { label: 'Undo', run: undo });
+      }
+      if (yearly.some(x => x.name.trim().toLowerCase() === label.toLowerCase())) return fail(`“${label}” is already in the plan.`, name);
+      const src = how === 'in' ? p.expenses.find(x => x.id === id) : null;
+      if (src && src.amount * 12 < sum) return fail(`“${src.name}” is only ${money(src.amount * 12)} a year.`, amount);
+      const before = E.clonePlan(p);
+      if (src) src.amount = Math.round((src.amount - sum / 12) * 100) / 100;
+      p.expenses.push(E.normalizePlan({ ...p, expenses: [{ name: label, owner: 'joint', amount: sum, freq: 'year', inflationLinked: true, ...(src ? { startRef: src.startRef, startAge: src.startAge, endRef: src.endRef, endAge: src.endAge, fromYear: src.fromYear, toYear: src.toYear, fromMonth: src.fromMonth, toMonth: src.toMonth } : { startRef: 'now', endRef: 'end' }) }] }).expenses[0]);
+      potOpen = null;
+      const undo = () => { ws.scenarios.find(q => q.id === ws.activeId).plan = E.normalizePlan(before); renderPlan(); refresh(); };
+      renderPlan();
+      refresh();
+      toast(src ? `${label}: ${money(sum)} a year, taken out of “${src.name}”. Your total spending is the same.` : `${label}: ${money(sum)} a year, added to your plan’s spending.`, { label: 'Undo', run: undo });
+    } },
+      h('h3', {}, 'Something to save for'),
+      h('div', { class: 'fields' }, field('What is it?', name), field('How much', potMoney(amount)), field('Where does the money come from?', from)),
+      err,
+      h('div', { class: 'pot-form-end' },
+        h('button', { type: 'submit', class: 'btn small primary' }, 'Add it'),
+        h('button', { type: 'button', class: 'btn small', onclick: () => { potOpen = null; renderYearPots(); } }, 'Cancel')));
+  }
+
+  function renderYearPots() {
+    const box = $('#presentYear');
+    if (!box) return;
+    const v = yearPots();
+    const open = f => { potOpen = f; renderYearPots(); const el = $('#presentYear .pot-form input'); if (el) { el.focus(); el.select(); } };
+    const cur = potOpen && potOpen.id ? v.boxes.find(b => b.id === potOpen.id) : null;
+    const noteOf = b => {
+      const over = b.spent - b.budget;
+      return [b.done
+        ? `Done, ${over >= 1 ? `${money(over)} over its ${money(b.budget)}` : over <= -1 ? `${money(-over)} under its ${money(b.budget)}` : 'as planned'}`
+        : b.kind === 'saving' ? `saved, for ${b.dueYear}`
+          : `saved${Math.abs(b.carry) >= 1 ? `, with ${money(Math.abs(b.carry))} ${b.carry > 0 ? 'left over from' : 'taken by'} the last one` : ''}`,
+      !b.done && b.spent >= 0.5 ? h('span', {}, b.kind === 'saving' ? `${money(b.spent)} spent from it this year` : `${money(b.spent)} already paid`) : null];
+    };
+    const pencil = (name, onclick) => h('button', { type: 'button', class: 'pot-ic', 'aria-label': `Edit ${name}`, title: 'Edit', onclick }, glyph('edit'));
+    const barOf = (saved, of) => h('span', { class: 'pot-bar', role: 'img', 'aria-label': `${money(saved)} of ${money(of)}` }, h('i', { style: `width:${of > 0 ? Math.min(100, saved / of * 100).toFixed(1) : 0}%` }));
+    const big = b => h('span', { class: 'pot-big' }, h('strong', {}, money(b.done ? b.spent : b.saved)), h('span', { class: 'pot-of' }, b.done ? ' spent' : ` of ${money(b.amount)}`));
+    const edit = b => pencil(b.name, () => open(cur === b ? null : { id: b.id }));
+    const cls = (base, b) => `${base}${b.done ? ' done' : ''}${cur === b ? ' on' : ''}`;
+    const tile = b => h('div', { class: cls('pot', b), 'data-pot': b.id },
+      h('div', { class: 'pot-head' }, h('h3', {}, b.name), edit(b)),
+      big(b), b.done ? null : barOf(b.saved, b.amount), h('small', {}, noteOf(b)));
+    // A yearly cost shared out (Holidays): one box, a row for each.
+    const group = list => {
+      const sum = f => list.reduce((a, b) => a + f(b), 0), spent = sum(b => b.spent);
+      const all = { saved: sum(b => b.saved), amount: sum(b => (b.done ? b.spent : b.amount)) };
+      return h('div', { class: 'pot pot-group', 'data-pots': list[0].ref },
+      h('div', { class: 'pot-all' }, h('h3', {}, list[0].item), big(all), h('small', {}, `saved in all${spent >= 0.5 ? `, ${money(spent)} of it spent` : ''}`)),
+      h('ul', {}, list.map(b => h('li', { class: cls('pot-row', b), 'data-pot': b.id },
+        h('div', { class: 'pot-name' }, h('h4', {}, b.rest ? 'Not planned yet' : b.name), h('small', {}, noteOf(b))),
+        h('div', { class: 'pot-sum' }, big(b), b.done ? null : barOf(b.saved, b.amount)),
+        edit(b)))));
+    };
+    const tiles = [];
+    for (const b of v.boxes) {
+      const all = v.boxes.filter(x => x.ref === b.ref);
+      if (!all.some(x => x.part)) tiles.push(tile(b));
+      else if (all[0] === b) tiles.push(group(all));
+    }
+    // What went into ISAs and came off the mortgage this plan year, on the plan.
+    const far = Pots.soFar(plan(), model.proj, today(), E), since = fmtDate(v.from);
+    const own = (id, name, x, note, route) => (x && x.year >= 0.5 ? h('div', { class: 'pot', 'data-far': id },
+      h('div', { class: 'pot-head' }, h('h3', {}, name), pencil(name, () => navigate(route))),
+      big({ saved: x.saved, amount: x.year }), x.pots && x.pots.length ? splitBar(x) : barOf(x.saved, x.year), h('small', {}, note)) : null);
+    // ISAs hold two kinds of money: saving to keep invested, and money only kept there until a cost comes up.
+    const heldOf = x => x.pots.reduce((a, q) => a + q.value, 0);
+    const splitBar = x => {
+      const held = heldOf(x), wide = v => `width:${Math.min(100, v / x.year * 100).toFixed(1)}%`;
+      const line = (cls, label, v) => h('li', {}, h('i', { class: cls, 'aria-hidden': 'true' }), h('span', {}, label), h('strong', {}, money(v)));
+      return [h('span', { class: 'pot-bar two', role: 'img', 'aria-label': `${money(x.saved)} of ${money(x.year)}: ${money(x.saved - held)} saving, ${money(held)} kept for later costs` }, h('i', { style: wide(x.saved - held) }), h('i', { class: 'held', style: wide(held) })),
+        h('ul', { class: 'pot-split' }, line('pot-key', 'Saving', x.saved - held), x.pots.map(q => line('pot-key held', `Kept for ${q.name}`, q.value)))];
+    };
+    tiles.push(
+      own('isa', 'Into ISAs', far.isa, `paid in since ${since}`, 'finances/saving'),
+      own('debt', debtWord() === 'mortgage' ? 'Mortgage paid off' : 'Loans paid off', far.debt, [`since ${since}, not counting interest`, far.debt ? h('span', {}, `${money(far.debt.left)} still to pay`) : null], 'finances/portfolio'));
+    const shown = tiles.filter(Boolean);
+    setKids(box,
+      h('div', { class: 'pot-top' },
+        h('h2', { id: 'yearTitle' }, 'This year so far'),
+        h('p', { class: 'sub' }, shown.length ? 'What you should have put aside and paid off by today, on your plan.' : 'Nothing here yet. Add a holiday, Christmas or the car, and see how much is saved for it.'),
+        h('button', { type: 'button', class: 'btn small', id: 'potAdd', 'aria-expanded': String(!!(potOpen && potOpen.fresh)), onclick: () => open({ fresh: true }) }, '+ Something to save for')),
+      shown.length ? h('div', { class: 'pots' }, shown) : null,
+      v.over.map(o => h('p', { class: 'hint warn-hint' }, `Your ${o.name.toLowerCase()} add up to ${money(o.by)} more than the ${money(o.amount)} the plan has for them this year. `,
+        h('button', { type: 'button', class: 'linkish', onclick: () => navigate('finances/spending') }, 'Change the yearly amount'))),
+      cur ? potEditForm(cur) : null,
+      potOpen && potOpen.fresh ? potAddForm() : null);
+  }
+
   // How far ahead the portfolio on Home looks: 0 = today, or a number of years ('retire' = when
   // the first person retires).
   let pfAhead = 0;
@@ -458,12 +650,15 @@
   }
   function reservesPanel(list, when, short = 0) {
     const held = list.reduce((acc, r) => acc + r.held, 0) - short;
+    // Recorded as spent since the figures date: a yearly budget shows what is left of it.
+    const used = r => { const own = when === 'today' && plan().reserves.find(x => x.id === r.id); return own && r.kind !== 'emergency' ? Pots.recorded(own, ws.setAside, yearPots().from, today()).spent : 0; };
+    const usedText = r => (used(r) >= 0.5 ? ` ${money(used(r))} spent so far this year.` : '');
     const tag = r => (r.kind === 'budget' ? 'available until spent · not in net worth' : r.kind === 'saving' ? 'spoken for · not in net worth' : 'keep · counts in net worth');
     return h('div', { class: 'pf-reserves', id: 'pfReserves' },
       h('div', { class: 'pf-res-head' }, h('h3', {}, 'Set aside'), h('span', { class: 'muted' }, `${money(held)} held ${when}${short >= 0.5 ? ` · ${money(short)} still to put aside` : ''}`)),
       list.map(r => h('div', { class: `pf-res-row ${r.kind}`, 'data-reserve': r.id },
-        h('span', { class: 'pf-res-name' }, h('span', {}, h('strong', {}, r.name), h('span', { class: `pf-res-kind ${r.kind}` }, tag(r))), h('small', {}, reserveText(r))),
-        h('span', { class: 'pf-res-val' }, h('strong', {}, money(r.amount)),
+        h('span', { class: 'pf-res-name' }, h('span', {}, h('strong', {}, r.name), h('span', { class: `pf-res-kind ${r.kind}` }, tag(r))), h('small', {}, reserveText(r), usedText(r))),
+        h('span', { class: 'pf-res-val' }, h('strong', {}, money(r.kind === 'budget' ? Math.max(0, r.amount - used(r)) : r.amount)),
           r.kind === 'saving' && r.target ? h('span', { class: 'pf-res-bar', role: 'img', 'aria-label': `${Math.round((r.amount / r.target) * 100)}% of ${money(r.target)}` },
             h('i', { style: `width:${Math.min(100, (r.amount / r.target) * 100).toFixed(1)}%` })) : null))),
       h('button', { type: 'button', class: 'linkish', onclick: () => navigate('finances/saving') }, 'Change what is set aside'));
@@ -1149,6 +1344,7 @@
   }
   // Present: this month's money, from what comes in to where it goes.
   function renderPresent() {
+    renderYearPots();
     renderFlow();
     renderPortfolio();
   }
@@ -1186,8 +1382,9 @@
           ...f.links.filter(l => l.source === g.id).map(l => h('tr', { class: 'detail' }, h('th', { scope: 'row' }, label(l.target)), h('td', {}, fmt(l.value)))),
         ]))));
     const ctx = { f, fmt, T, per };
+    const aside = f.nodes.filter(n => n.aside);
     const flowLabel = `Where the money goes ${per}: ${fmt(T.coming)} comes in; ${fmt(T.tax)} tax and NI and ${fmt(T.pension)} into pensions are taken off; ${fmt(T.takeHome)} take-home goes on spending (${fmt(T.spending)}), the ${debtWord()} (${fmt(T.mortgage)}) and saving (${fmt(T.saved)}).`;
-    const pic = asTable ? null : flowPicture(ctx, { label: flowLabel, height: 'auto', minHeight: 470, per: 24, width: cardInnerWidth(box) > 0 ? Math.max(600, Math.round(cardInnerWidth(box))) : 1000 });
+    const pic = asTable ? null : flowPicture(ctx, { label: flowLabel, uid: 'flow', height: 'auto', minHeight: 470, per: 24, width: cardInnerWidth(box) > 0 ? Math.max(600, Math.round(cardInnerWidth(box))) : 1000 });
     setKids(box,
       h('div', { class: 'card-head' },
         h('div', {}, h('h2', { id: 'flowTitle' }, `Where the money goes, ${per}`),
@@ -1201,9 +1398,46 @@
             [[false, 'Diagram'], [true, 'Table']].map(([v, l]) => h('button', { type: 'button', 'aria-pressed': String(asTable === v), 'data-flow-table': String(v),
               onclick: () => { ws.settings.flowTable = v; save(); renderFlow(); } }, l))))),
       asTable ? table : pic,
+      !asTable && aside.length ? h('p', { class: 'hint flow-key' }, h('i', { class: 'stripe', 'aria-hidden': 'true' }), 'Striped: put aside through the year, for a cost that comes once a year or now and then.') : null,
+      T.split.map(x => h('p', { class: 'hint flow-split' }, `Into the ${x.label}, ${fmt(x.total)} ${per} in all${x.each ? ` (${fmt(x.each)} each)` : ''}: ${x.pots.map(q => `${fmt(q.value)} is for ${q.name}`).join(', ')}${x.rest >= 0.5 ? ` and ${fmt(x.rest)} is to ${x.id === 'cash' ? 'keep' : 'invest'}` : ''}.`)),
+      ruleStrip(ctx),
       // Income not coming in yet is left out, and so is the saving it would fund.
       T.notYet && T.notYet.length ? h('p', { class: 'hint flow-later', id: 'flowLater' }, `Not shown until it starts: ${T.notYet.map(x => `${x.label} (${fmt(x.full)} ${per} ${x.when} ${x.year})`).join(', ')}. Saving is shown ${fmt(T.notYet.reduce((a, x) => a + x.value, 0))} ${per} lower for now than the year’s average on Next steps, which counts it.`) : null);
     addPens();
+  }
+
+  // The 50/30/20 rule of thumb under the diagram: needs, fun and saving as shares of the money there
+  // is to use (take-home, plus what is paid into pensions from pay). Which costs count as fun is
+  // read from their names, and can be changed.
+  function ruleStrip({ f, fmt, per }) {
+    const R0 = Sankey.rule(f, { equity: ws.settings.ruleEquity, kinds: ws.settings.ruleKind });
+    if (!R0) return null;
+    const colors = { need: '--s7', fun: '--s5', save: '--s2' };
+    const again = () => { save(); const open = $('#ruleItems') && $('#ruleItems').open; renderFlow(); if (open) $('#ruleItems').open = true; };
+    const paid = f.nodes.find(n => n.id === 'repaid');
+    const bar = x => {
+      const v = x.pct;
+      return h('div', { class: 'rule-part', 'data-rule': x.id },
+        h('div', { class: 'rule-line' }, h('strong', {}, x.name), h('span', {}, h('b', {}, `${v}%`), h('small', {}, ` rule: ${x.target}%`))),
+        h('div', { class: 'rule-track', role: 'img', 'aria-label': `${x.name}: ${v}%, against about ${x.target}% in the rule` },
+          h('i', { style: `width:${Math.min(100, x.share * 100).toFixed(1)}%;background:var(${colors[x.id]})` }), h('span', { style: `left:${x.target}%` })),
+        h('small', {}, `${fmt(x.value)} ${per}`, x.items.length ? `: ${x.items.slice(0, 3).map(i => i.label).join(', ')}${x.items.length > 3 ? ` and ${x.items.length - 3} more` : ''}` : ''));
+    };
+    const pickKind = i => h('li', {}, h('span', {}, i.label), h('span', { class: 'num' }, fmt(i.value)),
+      h('div', { class: 'seg mini', role: 'group', 'aria-label': `${i.label} counts as` }, [['need', 'Need'], ['fun', 'Fun']].map(([v, l]) => h('button', { type: 'button', 'aria-pressed': String(i.kind === v), 'data-kind': v,
+        onclick: () => { ws.settings.ruleKind = { ...ws.settings.ruleKind, [i.key]: v }; again(); const b = [...$$('#ruleItems [data-kind]')].find(q => q.dataset.kind === v && q.parentElement.getAttribute('aria-label') === `${i.label} counts as`); if (b) b.focus(); } }, l))));
+    return h('section', { class: 'rule', id: 'flowRule', 'aria-labelledby': 'ruleTitle' },
+      h('div', { class: 'rule-head' }, h('h3', { id: 'ruleTitle' }, 'Against the 50/30/20 rule of thumb'),
+        h('p', { class: 'hint' }, `About half on needs, 30% on fun and 20% on saving. 100% here is ${fmt(R0.base)} ${per}: take-home${f.totals.pension > 0.5 ? ', plus what goes into pensions from pay, which counts as saving' : ''}.`)),
+      h('div', { class: 'rule-parts' }, R0.parts.map(bar)),
+      R0.vague ? h('p', { class: 'hint', id: 'ruleVague' }, `“${R0.vague.label}” is ${Math.round(R0.vague.value / R0.base * 100)}% of the money and is counted as a need, though some of it is probably fun. List it cost by cost for a better split. `, h('button', { type: 'button', class: 'linkish', onclick: () => navigate('finances/spending') }, 'Change spending')) : null,
+      // The rule has the whole payment as a need; what it pays off is still theirs, so say what that makes.
+      paid && !ws.settings.ruleEquity ? h('p', { class: 'hint', id: 'ruleKept' }, `As the rule counts it, the whole ${debtWord()} payment is a need. ${fmt(paid.value)} of it pays off what you owe, so it is still yours: with that, saving is ${Sankey.rule(f, { equity: true, kinds: ws.settings.ruleKind }).parts[2].pct}%.`) : null,
+      R0.drawn > 0.5 ? h('p', { class: 'hint' }, `${fmt(R0.drawn)} ${per} of this comes out of savings.`) : null,
+      h('details', { class: 'more', id: 'ruleItems' }, h('summary', {}, 'Change what counts as what'),
+        h('div', { class: 'more-body' },
+          paid ? h('label', { class: 'pot-done' }, h('input', { type: 'checkbox', id: 'ruleEquity', checked: ws.settings.ruleEquity, onchange: e => { ws.settings.ruleEquity = e.target.checked; again(); $('#ruleEquity').focus(); } }), `Count what is paid off the ${debtWord()} (${fmt(paid.value)} ${per}) as saving, and only the interest as a need.`) : null,
+          h('ul', { class: 'rule-items' }, R0.items.map(pickKind)))));
   }
 
   // The diagram with its detail: hover a band or a box for what it is; click (or Enter on) a box
@@ -1265,12 +1499,13 @@
       h('span', {}, lab(l[key])), h('strong', {}, fmt(l.value)), h('small', {}, pctOf(l.value, of)))));
     // A part-year income: this year's average is shown; say what a full year of it pays.
     const partNote = n => (n.full ? h('div', { class: 'tip-note' }, `${fmt(n.full)} ${ctx.per} once it is paid (${n.when}). This year has ${n.months} month${n.months === 1 ? '' : 's'} of it, so the box shows the year’s average.`) : null);
+    const asideNote = n => (n.aside ? h('div', { class: 'tip-note' }, n.pot ? `Building up for ${n.pot.name} in ${n.pot.dueYear}, not to invest for the long term.` : 'Put aside through the year, and spent when it comes up.') : null);
     const tipFor = el => {
       const node = el.closest('[data-node]'), band = el.closest('[data-from]');
       if (node) {
         const { n, ins, outs, share } = about(node.getAttribute('data-node'));
         const list = outs.length ? outs : ins;
-        return [h('strong', {}, n.label), h('div', { class: 'tip-amt' }, fmt(n.value), h('span', {}, ` ${ctx.per}`)), h('div', { class: 'tip-note' }, share), partNote(n),
+        return [h('strong', {}, n.label), h('div', { class: 'tip-amt' }, fmt(n.value), h('span', {}, ` ${ctx.per}`)), h('div', { class: 'tip-note' }, share), partNote(n), asideNote(n),
           list.length > 1 ? rows(list.slice(0, 8), outs.length ? 'target' : 'source', n.value) : null,
           list.length > 8 ? h('div', { class: 'tip-note' }, `and ${list.length - 8} more: click to see them all`) : null];
       }
@@ -1302,7 +1537,7 @@
     const showPanel = id => {
       const { n, ins, outs, share } = about(id);
       setKids(panel,
-        h('div', { class: 'fd-head' }, h('div', {}, h('h3', {}, n.label), h('p', {}, `${fmt(n.value)} ${ctx.per}: ${share}.`), partNote(n)),
+        h('div', { class: 'fd-head' }, h('div', {}, h('h3', {}, n.label), h('p', {}, `${fmt(n.value)} ${ctx.per}: ${share}.`), partNote(n), asideNote(n)),
           h('div', { class: 'controls' },
             flowEditFor(id) ? h('button', { type: 'button', class: 'btn small', 'data-flow-edit': flowEditFor(id)[0], onclick: () => { const d = $('#flowDlg'); if (d && d.open) d.close(); navigate(flowEditFor(id)[0]); } }, glyph('edit'), `Change ${flowEditFor(id)[1]}`) : null,
             h('button', { type: 'button', class: 'btn small ghost', onclick: () => pin(null) }, 'Clear'))),
@@ -1361,7 +1596,7 @@
     const per = yearly ? 'a year' : 'a month';
     $('#fdTitle').textContent = `Where the money goes, ${per}`;
     $('#fdSub').textContent = `This year on average (from ${p.startYear}), in actual pounds. Rest the pointer on a band or a box; click a box to list what flows into and out of it.`;
-    setKids($('#fdBody'), flowPicture({ f, fmt, T: f.totals, per }, { label: `Where the money goes ${per}`, height: 'auto', minHeight: 640, per: 40, gap: 18, width: 1000 }, true));
+    setKids($('#fdBody'), flowPicture({ f, fmt, T: f.totals, per }, { label: `Where the money goes ${per}`, uid: 'flowBig', height: 'auto', minHeight: 640, per: 40, gap: 18, width: 1000 }, true));
     if (!dlg.open) dlg.showModal();
   }
 
@@ -3847,6 +4082,11 @@
     const lastYear = d.years > 0 ? E.reservesAt(o, 0) : [];
     const input = id => d.reserveInputs[id] || {};
     const set = (id, values) => { RV.setReserve(d, id, values); rv.evals = null; updateReviewNote(); };
+    // What was recorded on Present during the year.
+    const recordedText = id => {
+      const own = o.reserves.find(x => x.id === id), rec = own && Pots.recorded(own, d.setAside, E.asOfDate(o), d.date);
+      return rec && rec.count ? `You recorded ${money(rec.spent)} during the year. ` : '';
+    };
     const seg = (id, key, opts, label) => h('div', { class: 'seg mini', role: 'group', 'aria-label': label }, opts.map(([v, l]) => h('button', {
       type: 'button', 'aria-pressed': String(input(id)[key] === v),
       onclick: e => { set(id, { [key]: v }); for (const x of e.currentTarget.parentElement.children) x.setAttribute('aria-pressed', String(x === e.currentTarget)); },
@@ -3861,13 +4101,13 @@
       if (r.kind === 'saving') {
         return h('div', { class: 'rv-reserve', 'data-reserve': r.id },
           h('div', { class: 'rv-name' }, h('strong', {}, r.name), h('span', { class: 'muted' }, r.dueYear ? `The plan expected ${money(r.amount)} put aside${where}, towards ${money(r.target)} in ${r.dueYear}.` : 'No planned cost ahead.')),
-          r.dueYear ? field('Put aside so far', moneyInputPlain(() => input(r.id).saved, v => set(r.id, { saved: v }), `${r.name} put aside so far`), 'It builds up from here to the full amount by when it is due.') : null);
+          r.dueYear ? field('Put aside so far', moneyInputPlain(() => input(r.id).saved, v => set(r.id, { saved: v }), `${r.name} put aside so far`), `${recordedText(r.id).replace('. ', ', already taken off here. ')}It builds up from here to the full amount by when it is due.`) : null);
       }
       const last = lastYear.find(x => x.id === r.id);
       if (!last) return null;
       return h('div', { class: 'rv-reserve', 'data-reserve': r.id },
         h('div', { class: 'rv-name' }, h('strong', {}, `${r.name} ${o.startYear}`), h('span', { class: 'muted' }, `${money(last.amount)} budgeted${last.left ? `, with ${money(last.left)} kept from the year before` : ''}${where}. The plan counted it all as spent.`)),
-        field('How much did you spend?', moneyInputPlain(() => input(r.id).spent, v => set(r.id, { spent: v }), `${r.name} spent`), 'What is left is still in the account, so it is part of the balance above.'),
+        field('How much did you spend?', moneyInputPlain(() => input(r.id).spent, v => set(r.id, { spent: v }), `${r.name} spent`), `${recordedText(r.id)}What is left is still in the account, so it is part of the balance above.`),
         h('div', { class: 'field' }, h('span', {}, 'What is left'),
           seg(r.id, 'keep', [[true, 'Keep it for next year'], [false, 'Free it up to invest']], `What to do with what is left of ${r.name}`)));
     }).filter(Boolean);
@@ -7415,9 +7655,14 @@
       const data = JSON.parse(await file.text());
       if (!data || typeof data !== 'object' || !(Array.isArray(data.scenarios) || data.household || data.accounts)) throw new Error('This does not look like a Horizon plan file.');
       if (!confirm('Open this file? It replaces the plan in this browser, so save yours to a file first if you want to keep it.')) return;
+      const was = ws;
       ws = E.normalizeWorkspace(data);
+      // The same plan opened again: amounts recorded in this browser since the file was saved are kept.
+      const had = ws.setAside.length;
+      if (was.scenarios.some(s => ws.scenarios.some(x => x.id === s.id))) ws.setAside = Pots.merge(ws.setAside, was.setAside, E);
+      const kept = ws.setAside.length - had;
       afterImport();
-      toast(`Opened your plan: figures as at ${fmtDate(asOf())}.`);
+      toast(`Opened your plan: figures as at ${fmtDate(asOf())}.${kept > 0 ? ` Kept ${kept} thing${kept === 1 ? '' : 's'} you added to “This year so far” that the file did not have.` : ''}`);
     } catch (err) {
       alert(`Could not open the file: ${err.message}`);
     }

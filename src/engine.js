@@ -201,10 +201,11 @@
       activeId: id,
       scenarios: [{ id, name: 'Base plan', plan: defaultPlan() }],
       checkins: [],
+      setAside: [],
       dismissed: [],
       guides: {},
       // Actual pounds of each year by default (as in a spreadsheet: spending visibly rises with prices).
-      settings: { realDollars: false, runs: 1000, seed: 42, theme: 'light', confidence: 90, lastSaved: null, showTo: 0, inOutReal: false, inOutView: 'spend', flowView: 'month', flowTable: false, todoDone: {} },
+      settings: { realDollars: false, runs: 1000, seed: 42, theme: 'light', confidence: 90, lastSaved: null, showTo: 0, inOutReal: false, inOutView: 'spend', flowView: 'month', flowTable: false, ruleEquity: false, ruleKind: {}, todoDone: {} },
     };
   }
 
@@ -656,6 +657,7 @@
       activeId: scenarios.some(s => s.id === w.activeId) ? w.activeId : scenarios[0].id,
       scenarios,
       checkins,
+      setAside: normalizeSetAside(w.setAside),
       dismissed: Array.isArray(w.dismissed) ? [...new Set(w.dismissed.filter(x => typeof x === 'string'))] : [],
       guides: cleanGuides(w.guides),
       settings: {
@@ -672,10 +674,22 @@
         inOutView: oneOf(st.inOutView, ['spend', 'all'], 'spend'),   // Money in and out: spending, or where it all goes
         flowView: oneOf(st.flowView, ['month', 'year'], 'month'),   // Present: the flow a month or a year
         flowTable: st.flowTable === true,   // Present: the flow as a table
+        // The 50/30/20 rule: count what is paid off a debt as saving (not only what is overpaid), and costs switched between need and fun (by name).
+        ruleEquity: st.ruleEquity === true,
+        ruleKind: Object.fromEntries(Object.entries(st.ruleKind && typeof st.ruleKind === 'object' ? st.ruleKind : {}).filter(([k, v]) => k && k.length <= 120 && (v === 'need' || v === 'fun')).slice(0, 200)),
         // Next steps: checklist steps ticked, by "when|title", with the date ticked.
         todoDone: Object.fromEntries(Object.entries(st.todoDone && typeof st.todoDone === 'object' ? st.todoDone : {}).filter(([k, v]) => typeof k === 'string' && isDate(v)).slice(0, 500)),
       },
     };
+  }
+
+  // Money set aside for the year, as shared out and spent: each holiday and its budget (see pots.js).
+  function normalizeSetAside(list) {
+    const seen = new Set();
+    return arr(list).filter(x => isDate(x.on))
+      .map(x => ({ id: str(x.id, uid()), on: x.on, at: str(x.at, ''), ref: str(x.ref, ''), name: str(x.name, 'Other').slice(0, 80), label: str(x.label, '').slice(0, 60),
+        amount: Math.max(0, num(x.amount)), spent: Math.max(0, num(x.spent)), done: x.done === true }))
+      .filter(x => !seen.has(x.id) && seen.add(x.id)).slice(-500);
   }
 
   function validatePlan(p) {
@@ -3040,7 +3054,7 @@
     R, ACCOUNT_TYPES, OWNED_TYPES, GOAL_TYPES, INCOME_KINDS, TAX_TREATMENTS, FLOW_KEYS, LEVERS, GOAL_MEASURES, BASIC_RELIEF,
     incomeAfterCosts, termPayment, taxOf, pensionSplit, spYears, bonusAt, stayUnderLine, isChildBenefit, dbPensionAt, dbEarly, nonWorkIncome, passiveIncome, estimateDb, renewalPayment, emergencyNeed, emergencyHave, emergencyYear, solveEmergency,
     uid, currentYear, todayISO, isDate, asOfDate, isMortgage, reservesAt, RESERVE_KINDS, RESERVE_ACCOUNTS, lastSeptember, defaultPlan, defaultWorkspace, defaultAssumptions, defaultStrategy, defaultGoals,
-    normalizePlan, normalizeWorkspace, normalizeCheckin, normalizeGoal, validatePlan,
+    normalizePlan, normalizeWorkspace, normalizeCheckin, normalizeSetAside, normalizeGoal, validatePlan,
     waysThere, ownPensionTrial, goalDebtId, pensionStartTrial, selfTaxBill, windfallTrial, streamAt, streamWindow, isActive, growthFactor, expectedGrowth, partYear, pensionContrib, thresholdFactor, stockWeight, horizon, personIndex,
     expectedEcon, makeRandomEcon, precompute, runPath, newPath, project, monthlyPlan, milestones,
     goalValue, goalTarget, goalYear, debtFreeYear, goalTitle, autoTitle, evaluateGoals, statusOf, assignGoalColours, GOAL_ICONS, crashAt,

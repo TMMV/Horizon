@@ -7,6 +7,7 @@
 
 (function (root) {
   const E = typeof module !== 'undefined' && module.exports ? require('./engine') : root.Engine;
+  const P = typeof module !== 'undefined' && module.exports ? require('./pots') : root.Pots;
 
   const TYPES = ['cash', 'isa', 'gia', 'pension', 'bonds', 'property', 'debt'];
   const TYPE_LABELS = {
@@ -275,6 +276,8 @@
       touched: { accounts: {}, income: {}, expenses: {}, reserves: {} },
       // Money set aside as it went (see setReserve): what is typed in the review for each pot.
       reserveInputs: {},
+      // What was recorded as spent of them since the figures date (the card on Present).
+      setAside: ws.setAside || [],
       // Paid into ISAs and investments since the figures date (null = not asked); see explain().
       paidIn: null,
       prev,
@@ -283,8 +286,6 @@
       market: Object.fromEntries(MARKET_FIELDS.map(f => [f, { current: original.assumptions[f], next: original.assumptions[f] }])),
     };
     applyEstimates(draft, est);
-    // Budgets of the year just ended: all spent unless the review says otherwise.
-    if (years > 0) for (const r of E.reservesAt(original, 0)) if (r.kind === 'budget') draft.reserveInputs[r.id] = { spent: Math.round(r.amount), keep: true };
     return draft;
   }
 
@@ -297,12 +298,22 @@
     for (const r of E.reservesAt(draft.original, est.years)) {
       if (r.kind === 'budget' || draft.touched.reserves[r.id]) continue;
       if (r.kind === 'saving') {
-        for (const p of [draft.plan, draft.expectedPlan]) {
+        // Less what was recorded as spent out of it since the figures date.
+        const now = Math.max(0, Math.round(r.held - spentOf(draft, r.id).spent));
+        for (const [p, v] of [[draft.plan, now], [draft.expectedPlan, Math.round(r.held)]]) {
           const m = (p.reserves || []).find(x => x.id === r.id);
-          if (m) m.saved = r.dueYear ? Math.round(r.held) : null;
+          if (m) m.saved = r.dueYear ? v : null;
         }
-      }
-      draft.reserveInputs[r.id] = r.kind === 'saving' ? { saved: Math.round(r.held) } : { amount: Math.round(r.amount) };
+        draft.reserveInputs[r.id] = { saved: now };
+      } else draft.reserveInputs[r.id] = { amount: Math.round(r.amount) };
+    }
+    // Budgets of the year just ended: what was recorded as spent, or all of it when nothing was.
+    if (draft.years > 0) for (const r of E.reservesAt(draft.original, 0)) {
+      if (r.kind !== 'budget' || draft.touched.reserves[r.id]) continue;
+      const rec = spentOf(draft, r.id);
+      draft.reserveInputs[r.id] = { spent: Math.round(rec.count ? rec.spent : r.amount), keep: true };
+      const m = draft.plan.reserves.find(x => x.id === r.id);
+      if (m) m.left = rec.count ? Math.max(0, r.amount - rec.spent) : 0;
     }
     for (const a of draft.plan.accounts) {
       const added = !draft.original.accounts.some(x => x.id === a.id);
@@ -317,6 +328,12 @@
       a.balance = Math.round(reading ? est.byId[a.id] : exp);
       if (reading) { draft.readings[a.id] = reading; draft.touched.accounts[a.id] = true; } else delete draft.readings[a.id];
     }
+  }
+
+  // What was recorded as spent of a pot between the figures date and the review: { count, spent }.
+  function spentOf(draft, id) {
+    const r = (draft.original.reserves || []).find(x => x.id === id);
+    return r ? P.recorded(r, draft.setAside, E.asOfDate(draft.original), draft.date) : { count: 0, spent: 0 };
   }
 
   // Change the date the balances are as at: anything not entered by hand is re-estimated.
