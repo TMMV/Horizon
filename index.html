@@ -50,22 +50,16 @@
     <button type="button" class="btn small primary" id="exampleStart">Start my own plan</button>
   </div>
   <main>
-    <!-- Home: what you have today and how your goals are doing -->
-    <section class="view" id="view-home" role="tabpanel">
+    <!-- The pages of the open section: Present, Goals or Next steps -->
+    <nav class="chips sub-nav" id="subNav" aria-label="In this section" hidden></nav>
+    <!-- Present: this month's money, in and out -->
+    <section class="view" id="view-present" role="tabpanel" hidden>
+      <section class="card" id="presentFlow" aria-labelledby="flowTitle"></section>
       <section class="card portfolio" id="homePortfolio" aria-labelledby="pfTitle"></section>
-      <section class="card short-card" id="homeShort" aria-labelledby="shortTitle"></section>
-      <section class="card" id="ovGoalsCard" aria-labelledby="ovGoalsTitle">
-        <div class="card-head">
-          <div>
-            <h2 id="ovGoalsTitle">Your goals</h2>
-            <p class="sub" id="ovGoalsSub">Everything in the plan works towards these. Each goal has its own tab: open one to see how it is tracking and what moves it.</p>
-          </div>
-          <div class="controls">
-            <button type="button" class="btn small" id="ovAddGoal">+ Add a goal</button>
-          </div>
-        </div>
-        <div class="goal-strip" id="ovGoalStrip"></div>
-      </section>
+    </section>
+
+    <!-- Next steps: what to do and when, suggestions and guides -->
+    <section class="view" id="view-advice" role="tabpanel" hidden>
       <!-- One place for everything to do: what needs you, the plan's steps, then suggestions -->
       <section class="card do-card" id="ovDo" aria-labelledby="ovDoTitle">
         <div class="card-head"><div>
@@ -76,8 +70,31 @@
         <div class="do-block" id="ovTodo"></div>
         <div class="do-block" id="ovInsights"></div>
       </section>
-      <section class="card" id="ovInOut"></section>
-      <section class="card">
+      <section class="card scen-card" id="adviceScen" aria-labelledby="adviceScenTitle">
+        <div>
+          <h2 id="adviceScenTitle">Try a what-if</h2>
+          <p class="sub">Scenarios are copies of your plan with one thing changed: retire earlier, overpay the mortgage, a job change. See how each does on every goal, side by side, without touching your plan.</p>
+        </div>
+        <button type="button" class="btn primary" id="adviceScenOpen">Open Scenarios</button>
+      </section>
+    </section>
+
+    <!-- Goals (the "home" view): how each goal is doing, the plan year by year, where you’re heading -->
+    <section class="view" id="view-home" role="tabpanel">
+      <section class="card" id="ovGoalsCard" aria-labelledby="ovGoalsTitle">
+        <div class="card-head">
+          <div>
+            <h2 id="ovGoalsTitle">Your goals</h2>
+            <p class="sub" id="ovGoalsSub">Will you get there? Each goal is tried against 100 possible futures for markets and prices. Open one for why, and what would change it.</p>
+          </div>
+          <div class="controls">
+            <button type="button" class="btn small" id="ovAddGoal">+ Add a goal</button>
+          </div>
+        </div>
+        <div class="goal-strip" id="ovGoalStrip"></div>
+      </section>
+      <section class="card short-card" id="homeShort" aria-labelledby="shortTitle"></section>
+      <section class="card" id="homeChartCard">
         <div class="card-head">
           <div>
             <h2>Where you’re heading</h2>
@@ -96,7 +113,7 @@
       <div class="stack" id="goalPage"></div>
     </section>
 
-    <!-- Your figures (the "finances" tab): every input, with its prediction alongside -->
+    <!-- The figures behind Present and Goals (the "finances" pages): every input, with its prediction alongside -->
     <section class="view inputs-view" id="view-finances" role="tabpanel" hidden>
       <div class="inputs-head">
         <div class="asof-bar card" id="asOfBar"></div>
@@ -125,6 +142,7 @@
         <aside class="io-preview stack"><div class="io-impact card" data-impact></div><div class="stack" id="mpSaving"></div></aside>
       </div>
       <div class="money-page stack" data-page="cashflow" hidden>
+        <section class="card" id="ovInOut"></section>
         <section class="card">
           <div class="card-head">
             <div>
@@ -257,6 +275,19 @@
     </form>
   </dialog>
 
+  <dialog id="flowDlg" class="wide flow-dlg" aria-labelledby="fdTitle">
+    <div class="wizard">
+      <header class="wiz-head">
+        <div>
+          <h2 id="fdTitle">Where the money goes</h2>
+          <p class="sub" id="fdSub"></p>
+        </div>
+        <button type="button" class="btn ghost icon-btn" id="fdClose" aria-label="Close">✕</button>
+      </header>
+      <div class="wiz-body" id="fdBody"></div>
+    </div>
+  </dialog>
+
   <dialog id="guideDlg" class="wide" aria-labelledby="gdTitle">
     <form method="dialog" class="wizard" id="gdForm">
       <header class="wiz-head">
@@ -386,6 +417,7 @@
   <script src="src/review.js"></script>
   <script src="src/quick-start.js"></script>
   <script src="src/svg-chart.js"></script>
+  <script src="src/sankey.js"></script>
   <script src="src/dossier.js"></script>
   <script src="src/app.js"></script>
 </body>

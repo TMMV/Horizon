@@ -336,7 +336,10 @@
       else out.push({ id: 'overpay', tone: 'info', title: `Investing is expected to beat overpaying (${ret.toFixed(1)}% vs ${debt.rate}%)`, text: `${plan.strategy.overpayPct > 0 ? `Your plan overpays (${plan.strategy.overpayPct}% of what is left over)${plan.goals.some(g => g.type === 'debtFree') ? ', to reach your mortgage goal' : ''}: that is a choice for certainty over the likely higher return. ` : ''}Overpaying is a guaranteed ${debt.rate}% and clears the debt sooner. Scenarios compares the two on every goal.`, action: 'compare:overpay-invest' });
       if (debt.fixedUntil && debt.fixedUntil <= plan.startYear + 1) {
         const after = debt.rateAfterFix === null ? `the same ${debt.rate}%` : `${debt.rateAfterFix}%`;
-        out.push({ id: `remortgage-${debt.fixedUntil}`, tone: 'tip', title: `Mortgage fix ends ${debt.fixedUntil}`, text: `The plan assumes ${after} afterwards. Compare deals about six months before to avoid the lender’s standard variable rate. Scenarios shows what a lower or higher rate does to each goal.`, action: 'compare:mortgage-rate' });
+        const MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+        const fm = debt.fixedMonth > 0 ? debt.fixedMonth : 0;
+        const look = fm ? `${MON[(fm + 5) % 12]} ${fm > 6 ? debt.fixedUntil : debt.fixedUntil - 1}` : '';
+        out.push({ id: `remortgage-${debt.fixedUntil}`, tone: 'tip', title: `Mortgage fix ends ${fm ? `${MON[fm - 1]} ` : ''}${debt.fixedUntil}`, text: `The plan assumes ${after} afterwards. Compare deals ${look ? `from ${look}, about six months before,` : 'about six months before'} to avoid the lender’s standard variable rate. Scenarios shows what a lower or higher rate does to each goal.`, action: 'compare:mortgage-rate' });
       }
     }
 
@@ -401,7 +404,7 @@
       const repeated = [...new Set(names)].filter(n => names.filter(x => x === n).length >= 2);
       if (plan.strategy.cashReserve > 0 || yearly.length || repeated.length) {
         out.push({ id: 'reserves', tone: 'tip', action: 'guide:questions', title: 'Mark the money that is spoken for',
-          text: `Show which part of your accounts is ${[plan.strategy.cashReserve > 0 ? 'the emergency fund' : '', repeated.length ? `for ${repeated[0].toLowerCase()}` : '', yearly.length ? `for ${yearly.map(e => e.name.toLowerCase()).slice(0, 2).join(' and ')} (a yearly budget, available until spent)` : ''].filter(Boolean).join(', ')}, so Home shows what is free to use. Nothing changes in the plan; the yearly review then asks what was left of each budget.` });
+          text: `Show which part of your accounts is ${[plan.strategy.cashReserve > 0 ? 'the emergency fund' : '', repeated.length ? `for ${repeated[0].toLowerCase()}` : '', yearly.length ? `for ${yearly.map(e => e.name.toLowerCase()).slice(0, 2).join(' and ')} (a yearly budget, available until spent)` : ''].filter(Boolean).join(', ')}, so Future shows what is free to use. Nothing changes in the plan; the yearly review then asks what was left of each budget.` });
       }
     }
 

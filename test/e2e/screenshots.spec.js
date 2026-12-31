@@ -39,8 +39,9 @@ for (const scheme of ['light', 'dark']) {
       const { problems } = await openApp(page);
       await prepare(page);
       for (const name of VIEWS) {
-        if (name === 'goal') await page.locator('.tab-list .goal-tab').first().click();
-        else if (name === 'retirement') await page.locator('.tab-list .goal-tab', { hasText: 'Retirement' }).click();
+        // Goals open from their cards on Future.
+        if (name === 'goal') { await go(page, 'home'); await page.locator('#ovGoalStrip .goal-tile:not(.add)').first().click(); }
+        else if (name === 'retirement') await go(page, `goal/${await page.evaluate(() => window.__horizon.ws.scenarios[0].plan.goals.find(g => g.type === 'retire').id)}`);
         else await go(page, name);
         if (name === 'scenarios') {
           // Two what-ifs, so the comparison has something to compare.

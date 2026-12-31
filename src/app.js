@@ -239,6 +239,7 @@
     lock: '<rect x="3.5" y="7" width="9" height="6.5" rx="1.2"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7"/>',
     pause: '<circle cx="8" cy="8" r="5.8"/><path d="M6.6 5.8v4.4M9.4 5.8v4.4"/>',
     edit: '<path d="M10.8 2.8l2.4 2.4-7.6 7.6-3.1.7.7-3.1z"/><path d="M9.4 4.2l2.4 2.4"/>',
+    expand: '<path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9"/>',
     layers: '<path d="M8 2.2l5.8 3L8 8.2 2.2 5.2z"/><path d="M2.2 8.1L8 11.1l5.8-3M2.2 10.9L8 13.9l5.8-3"/>',
   };
 
@@ -355,6 +356,16 @@
     return h('div', { class: 'tile' }, h('div', { class: 'label' }, label), h('div', { class: 'value' + (hero ? ' hero' : '') }, value), extra);
   }
 
+  // When a fixed rate ends, in words ("September 2027", or "2027" with no month), and when to start
+  // looking: about six months before (most lenders hold a new rate that long at no cost).
+  const MONTH_NAME = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  function fixEnd(d) {
+    const m = d.fixedMonth > 0 ? d.fixedMonth : 0, pad = n => String(n).padStart(2, '0');
+    if (!m) return { label: String(d.fixedUntil), look: `the autumn of ${d.fixedUntil - 1}`, lookYear: d.fixedUntil - 1, lookDate: `${d.fixedUntil - 1}-10-01`, endDate: `${d.fixedUntil}-06-01` };
+    let y = d.fixedUntil, lm = m - 6;
+    if (lm < 1) { lm += 12; y -= 1; }
+    return { label: `${MONTH_NAME[m - 1]} ${d.fixedUntil}`, look: `${MONTH_NAME[lm - 1]} ${y}`, lookYear: y, lookDate: `${y}-${pad(lm)}-01`, endDate: `${d.fixedUntil}-${pad(m)}-01` };
+  }
   const MILESTONE_COLOR = { retire: '--s4', pension: '--s3', sp: '--s7', debt: '--s6', home: '--s6', fi: '--s2', goal: '--s1', short: '--bad', review: '--muted' };
 
   // Milestones from the projection plus when each goal is expected to be reached.
@@ -518,7 +529,9 @@
     const signed = (v, debtish) => `${debtish && v >= 0.5 ? '−' : ''}${money(v)}`;
     const changeTag = (change, debtish) => (Math.abs(change) >= 1 ? h('small', { class: (change > 0) !== debtish ? 'pos' : 'neg' }, `${change > 0 ? '+' : '−'}${money(Math.abs(change))}`) : null);
     const updated = r => (r ? h('span', { class: 'src updated', title: `You entered ${money(r.value)} on ${fmtDate(r.date)}${r.date < today() ? '; moved on since as the plan expects' : ''}.` }, glyph('good'), r.date === today() ? 'Updated today' : `Updated ${fmtDate(r.date)}`) : null);
-    const typeRows = g => {
+    // `only`: the one kind of account in its section (Property, say): its accounts show as soon as
+    // the section opens, with no second row to open.
+    const typeRows = (g, only) => {
       const debtish = g.key === 'debt';
       const accounts = p.accounts.filter(a => a.type === g.key);
       // Money for an ISA or general account someone has yet to open: shown under their name.
@@ -535,12 +548,13 @@
           h('span', { class: 'pf-was', role: 'cell' }, signed(baseOf(a), debtish)),
           h('span', { class: 'pf-now', role: 'cell' }, h('strong', {}, signed(est.byId[a.id], debtish)), changeTag(est.byId[a.id] - baseOf(a), debtish)));
       }
-      const open = pfOpen.has(g.key);
       const rows = accounts.length + toOpen.length;
+      only = only && rows > 0;
+      const open = only || pfOpen.has(g.key);
       const nUpdated = accounts.filter(a => est.reading[a.id]).length;
       const toggle = () => { if (open) pfOpen.delete(g.key); else pfOpen.add(g.key); renderPortfolio(); };
       return [
-        h('div', { class: `pf-row group${open ? ' open' : ''}`, role: 'row', 'data-type': g.key, style: `--item-color:${cssVar(g.color)}` },
+        only ? null : h('div', { class: `pf-row group${open ? ' open' : ''}`, role: 'row', 'data-type': g.key, style: `--item-color:${cssVar(g.color)}` },
           h('span', { class: 'pf-name', role: 'cell' }, h('i', { class: 'key square', style: `--key:${cssVar(g.color)}` }), h('strong', {}, g.label),
             rows
               ? h('button', { type: 'button', class: 'pf-toggle', 'aria-expanded': String(open), 'aria-label': `${open ? 'Hide' : 'Show'} the ${rows} ${g.label} accounts`, onclick: toggle },
@@ -568,6 +582,26 @@
         }),
       ];
     };
+    // Defined benefit pensions (USS, say) are an income for life, not a pot: shown under “Locked
+    // away” for what is built up (a year, with the lump sum), but not counted in net worth.
+    const dbRows = () => p.income.filter(i => i.kind === 'dbpension' && i.amount + i.dbAccrual > 0).map(i => {
+      const x = people().find(q => q.id === i.owner) || people()[0];
+      const at = date => {
+        const yrs = Math.max(0, RV.yearsBetween(est0AsOf, date));
+        const worked = Math.max(0, Math.min(yrs, x.retireAge - x.age));
+        const price = Math.pow(1 + p.assumptions.inflation / 100, Math.max(0, RV.yearsBetween(today(), date)));
+        return (i.amount + i.dbAccrual * worked) * price;
+      };
+      const was = ahead ? at(today()) : i.amount, nowV = at(ahead ? futureDate : today());
+      const lump = v => (i.lumpMultiple > 0 ? ` + ${money(v * i.lumpMultiple)} lump sum` : '');
+      const name = people().length > 1 && x ? `${x.name}’s ${i.dbScheme === 'uss' ? 'USS pension' : 'defined benefit pension'}` : (i.name || 'Defined benefit pension');
+      return h('div', { class: 'pf-row acct db', role: 'row', 'data-db': i.id },
+        h('span', { class: 'pf-name', role: 'cell' }, h('span', {}, name),
+          h('small', {}, `Paid from ${i.startAge}, rising with prices: an income for life, not a pot, so not counted in net worth.${i.dbAccrual > 0 && x.retireAge > x.age ? ` Grows by about ${money(i.dbAccrual)} a year for each year worked.` : ''}`)),
+        h('span', { class: 'pf-was', role: 'cell' }, `${money(was)} a year`, h('small', { class: 'muted' }, lump(was))),
+        h('span', { class: 'pf-now', role: 'cell' }, h('strong', {}, `${money(nowV)} a year`), h('small', { class: 'muted' }, lump(nowV))));
+    });
+    const est0AsOf = p.asOf || today();
     const list = h('div', { class: 'pf-list', role: 'table', 'aria-label': ahead ? `Accounts by when the money can be used, expected in ${aheadYear}` : 'Accounts by when the money can be used, estimated today' },
       h('div', { class: 'pf-row head', role: 'row' }, h('span', { role: 'columnheader' }, 'Account'),
         h('span', { role: 'columnheader' }, ahead ? 'Today' : `On ${fmtDate(est.asOf)}`),
@@ -584,7 +618,8 @@
             h('span', { class: 'pf-was', role: 'cell' }, signed(was, owed)),
             h('span', { class: 'pf-now', role: 'cell' }, h('strong', {}, signed(now, owed)),
               !owed && totalAssets > 0 ? h('small', { class: 'muted' }, `${Math.round((now / totalAssets) * 100)}% of what you own`) : null)),
-          open ? c.groups.map(typeRows) : null,
+          open ? c.groups.map(g => typeRows(g, c.groups.length === 1)) : null,
+          open && c.key === 'locked' ? dbRows() : null,
         ];
       }));
     const readings = ahead ? 0 : Object.keys(est.reading).length;
@@ -640,10 +675,11 @@
           h('div', { class: 'total' }, h('dt', {}, 'Net worth'), h('dd', {}, money(totalAssets - totalOwed - (est.locked || 0)))))),
         res.length ? reservesPanel(res, ahead ? `in ${aheadYear}` : 'today', heldShort)
           : ahead ? null : h('p', { class: 'hint pf-res-none' }, 'Keep an emergency fund, money for repairs or a holiday budget in these accounts? ',
-            h('button', { type: 'button', class: 'linkish', onclick: () => navigate('finances/saving') }, 'Mark it as set aside'), ' and Home shows what can be touched.'),
+            h('button', { type: 'button', class: 'linkish', onclick: () => navigate('finances/saving') }, 'Mark it as set aside'), ' and Present shows what can be touched.'),
         readings ? h('p', { class: 'hint' }, `Your goals still use the figures from ${fmtDate(est.asOf)}; the balances you updated feed into your next yearly review.`) : null),
       list),
     ].filter(Boolean));
+    addPens();
   }
 
   // Everyone in the plan has stopped work (pages then leave out what is about working years).
@@ -780,7 +816,7 @@
       add('Mortgage payments', `${money((r0.debtRegular || 0) / 12)} a month`, 'Your regular payments.', true);
       add('Overpay', m.overpay > 0.5 ? `${money(m.overpay)} a month` : 'Nothing planned', m.overpay > 0.5 ? 'From the money left over each month.' : 'Overpaying clears it sooner: try it on this tab’s levers.');
       for (const d of p.accounts.filter(a => a.type === 'debt' && !a.excluded && a.fixedUntil && a.fixedUntil <= p.startYear + 1 && a.fixedUntil >= p.startYear)) {
-        add('Remortgage', `fix ends ${d.fixedUntil}`, `${d.name}: compare deals a few months before. The plan assumes ${d.rateAfterFix == null ? `the same ${d.rate}%` : `${d.rateAfterFix}%`} after.`);
+        add('Remortgage', `fix ends ${fixEnd(d).label}`, `${d.name}: compare deals from ${fixEnd(d).look}. The plan assumes ${d.rateAfterFix == null ? `the same ${d.rate}%` : `${d.rateAfterFix}%`} after.`);
       }
     } else if (g.type === 'emergency') {
       const have = E.emergencyHave(g, r0), need = res.need || 0;
@@ -1064,12 +1100,17 @@
     if (rows.some(r => r.debt > 0.5)) bars.push({ key: 'debt', label: 'Mortgage & loans', color: '--s8', values: rows.map((r, t) => -D(r.debt, t)) });
     if (rows.some(r => r.shortfall > 0.5)) bars.push({ key: 'short', label: 'Spending not covered', color: '--muted', values: rows.map((r, t) => -D(r.shortfall, t)) });
     const nw = col('netWorth');
+    // One marker a year: two in the same year share it (“Alex & Sam retire”), so neither is lost.
     const markers = [];
-    const seen = new Set();
     for (const m of allMilestones()) {
-      if (!['retire', 'debt', 'goal'].includes(m.kind) || seen.has(m.kind + m.year)) continue;
-      seen.add(m.kind + m.year);
-      markers.push({ x: m.year, label: m.kind === 'goal' ? m.short : m.label, color: m.goal ? goalColor(m.goal) : MILESTONE_COLOR[m.kind] });
+      if (!['retire', 'debt', 'goal'].includes(m.kind)) continue;
+      const label = m.kind === 'goal' ? m.short : m.label;
+      const same = markers.find(x => x.x === m.year);
+      if (!same) { markers.push({ x: m.year, label, color: m.goal ? goalColor(m.goal) : MILESTONE_COLOR[m.kind], names: [label] }); continue; }
+      if (same.names.includes(label)) continue;
+      same.names.push(label);
+      const who = same.names.map(l => (/^(.+) retires$/.exec(l) || [])[1]);
+      same.label = who.every(Boolean) ? `${who.slice(0, -1).join(', ')} & ${who[who.length - 1]} retire` : same.names.join(' · ');
     }
     const hg = model.goals.find(g => g.goal.type === 'netWorth' && g.goal.measure === 'all' && (g.goal.basis === 'real') === real());
     const refLines = hg ? [{ y: hg.goal.amount, label: `${fmtCompact(hg.goal.amount)} goal` }] : [];
@@ -1100,14 +1141,228 @@
     legend($('#ovLegend'), [...bars.map(b => ({ label: b.label, color: b.color })), { label: 'Net worth', color: '--text', shape: 'line' }], charts.ovChart);
   }
 
+  // Goals (the "home" view): the goals, the plan year by year and where you're heading.
   function renderHome() {
-    renderShort();
-    renderPortfolio();
     renderGoalStrip();
+    renderShort();
     renderHomeChart();
+  }
+  // Present: this month's money, from what comes in to where it goes.
+  function renderPresent() {
+    renderFlow();
+    renderPortfolio();
+  }
+  // Next steps: what to do and when, then suggestions and guides.
+  function renderAdvice() {
     renderTodo();
-    renderInOut();
     renderSuggestions();
+  }
+
+  // ---- present: where this month's money goes, as a flow from what comes in to where it ends up
+  function renderFlow() {
+    const box = $('#presentFlow');
+    if (!box) return;
+    const p = plan();
+    const f = Sankey.flows(p, model.proj, E, { now: true });
+    const yearly = ws.settings.flowView === 'year';
+    const div = yearly ? 1 : 12;
+    const fmt = v => money(v / div);
+    const T = f.totals;
+    const per = yearly ? 'a year' : 'a month';
+    const asTable = ws.settings.flowTable === true;
+    const label = id => (f.nodes.find(n => n.id === id) || {}).label;
+    const rowsOf = c => f.nodes.filter(n => n.col === c);
+    const table = h('div', { class: 'table-wrap' }, h('table', { class: 'data flow-table' },
+      h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, ''), h('th', { scope: 'col' }, yearly ? 'A year' : 'A month'))),
+      h('tbody', {},
+        h('tr', { class: 'group' }, h('th', { scope: 'rowgroup', colspan: 2 }, 'Coming in')),
+        rowsOf(0).map(n => h('tr', {}, h('th', { scope: 'row' }, n.label), h('td', {}, fmt(n.value)))),
+        h('tr', { class: 'total' }, h('th', { scope: 'row' }, 'Coming in, in all'), h('td', {}, fmt(T.coming))),
+        h('tr', { class: 'group' }, h('th', { scope: 'rowgroup', colspan: 2 }, 'Taken off before it reaches you')),
+        rowsOf(1).filter(n => n.id !== 'takehome').map(n => h('tr', {}, h('th', { scope: 'row' }, n.label), h('td', {}, `−${fmt(n.value)}`))),
+        h('tr', { class: 'total' }, h('th', { scope: 'row' }, 'Take-home'), h('td', {}, fmt(T.takeHome))),
+        rowsOf(2).flatMap(g => [
+          h('tr', { class: 'group' }, h('th', { scope: 'rowgroup' }, g.label), h('td', {}, fmt(g.value))),
+          ...f.links.filter(l => l.source === g.id).map(l => h('tr', { class: 'detail' }, h('th', { scope: 'row' }, label(l.target)), h('td', {}, fmt(l.value)))),
+        ]))));
+    const ctx = { f, fmt, T, per };
+    const flowLabel = `Where the money goes ${per}: ${fmt(T.coming)} comes in; ${fmt(T.tax)} tax and NI and ${fmt(T.pension)} into pensions are taken off; ${fmt(T.takeHome)} take-home goes on spending (${fmt(T.spending)}), the ${debtWord()} (${fmt(T.mortgage)}) and saving (${fmt(T.saved)}).`;
+    const pic = asTable ? null : flowPicture(ctx, { label: flowLabel, height: 'auto', minHeight: 470, per: 24, width: cardInnerWidth(box) > 0 ? Math.max(600, Math.round(cardInnerWidth(box))) : 1000 });
+    setKids(box,
+      h('div', { class: 'card-head' },
+        h('div', {}, h('h2', { id: 'flowTitle' }, `Where the money goes, ${per}`),
+          h('p', { class: 'sub' }, `As things stand now, in actual pounds (this year’s average for anything that changes during it). On the left what comes in before tax; then what is taken off before it reaches you (tax and NI, and pension contributions from pay); the take-home in the middle; and on the right where it goes. Rest the pointer on a band or a box for the detail; click a box to keep it lit.`)),
+        h('div', { class: 'controls' },
+          asTable ? null : h('button', { type: 'button', class: 'btn small', id: 'flowExpand', onclick: () => openFlowBig(), title: 'The diagram, larger, with the detail alongside' }, glyph('expand'), 'Expand'),
+          h('div', { class: 'seg mini', role: 'group', 'aria-label': 'Amounts' },
+            [['month', 'A month'], ['year', 'A year']].map(([v, l]) => h('button', { type: 'button', 'aria-pressed': String((yearly ? 'year' : 'month') === v), 'data-flow': v,
+              onclick: () => { ws.settings.flowView = v; save(); renderFlow(); } }, l))),
+          h('div', { class: 'seg mini', role: 'group', 'aria-label': 'Show as' },
+            [[false, 'Diagram'], [true, 'Table']].map(([v, l]) => h('button', { type: 'button', 'aria-pressed': String(asTable === v), 'data-flow-table': String(v),
+              onclick: () => { ws.settings.flowTable = v; save(); renderFlow(); } }, l))))),
+      asTable ? table : pic,
+      // Income not coming in yet is left out, and so is the saving it would fund.
+      T.notYet && T.notYet.length ? h('p', { class: 'hint flow-later', id: 'flowLater' }, `Not shown until it starts: ${T.notYet.map(x => `${x.label} (${fmt(x.full)} ${per} ${x.when} ${x.year})`).join(', ')}. Saving is shown ${fmt(T.notYet.reduce((a, x) => a + x.value, 0))} ${per} lower for now than the year’s average on Next steps, which counts it.`) : null);
+    addPens();
+  }
+
+  // The diagram with its detail: hover a band or a box for what it is; click (or Enter on) a box
+  // to keep it and its flows lit, with everything flowing in and out of it listed underneath.
+  // Text widths for the diagram's labels, measured with the page's own font, so the diagram leaves
+  // just enough room at each side for its labels.
+  let skCanvas = null;
+  function sankeyMeasure() {
+    if (!skCanvas) skCanvas = document.createElement('canvas');
+    const c = skCanvas.getContext('2d');
+    if (!c) return null;
+    const family = getComputedStyle(document.body).fontFamily;
+    return (text, kind) => { c.font = kind === 'label' ? `600 13px ${family}` : `500 12.5px ${family}`; return c.measureText(text).width; };
+  }
+  // The card's inner width, so the diagram is drawn one unit to a pixel and its text is not scaled.
+  function cardInnerWidth(el) {
+    if (!el || !el.clientWidth) return 0;
+    const cs = getComputedStyle(el);
+    return el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  }
+  function flowPicture(ctx, o, side) {
+    const { f, fmt, T } = ctx;
+    const pic = h('div', { class: 'flow-pic' });
+    pic.innerHTML = Sankey.svg(f, { fmt, measure: sankeyMeasure(), ...o });
+    const svg = pic.querySelector('svg');
+    const tip = h('div', { class: 'sk-tip', role: 'tooltip', hidden: true });
+    const panel = h('div', { class: 'flow-detail', 'aria-live': 'polite' });
+    const hint = () => setKids(panel, h('p', { class: 'flow-hint' }, 'Click a box to see everything that flows into and out of it.'));
+    hint();
+    pic.append(tip);
+    const lab = id => (f.nodes.find(n => n.id === id) || {}).label || id;
+    const pctOf = (v, of) => (of > 0.5 ? (v > 0 && v / of < 0.005 ? "under 1%" : `${Math.round((v / of) * 100)}%`) : "");
+    const q = sel => svg.querySelectorAll(sel);
+    const at = id => `[data-node="${CSS.escape(id)}"]`;
+    let pinned = null;
+    const light = id => {
+      for (const el of q('.on')) el.classList.remove('on');
+      svg.classList.toggle('sk-focus', !!id);
+      if (!id) return;
+      if (id.includes('>')) {
+        const [s0, t0] = id.split('>');
+        for (const el of q(`[data-from="${CSS.escape(s0)}"][data-to="${CSS.escape(t0)}"], ${at(s0)}, ${at(t0)}`)) el.classList.add('on');
+        return;
+      }
+      for (const el of q(`${at(id)}, [data-from="${CSS.escape(id)}"], [data-to="${CSS.escape(id)}"]`)) el.classList.add('on');
+      for (const l of f.links) if (l.source === id || l.target === id) for (const el of q(`${at(l.source)}, ${at(l.target)}`)) el.classList.add('on');
+    };
+    // What a box is: its amount, its share, and what flows in and out of it.
+    const about = id => {
+      const n = f.nodes.find(x => x.id === id);
+      const ins = f.links.filter(l => l.target === id).sort((x, y) => y.value - x.value);
+      const outs = f.links.filter(l => l.source === id).sort((x, y) => y.value - x.value);
+      const share = [`${pctOf(n.value, T.coming)} of what comes in`];
+      if (n.col >= 2) share.push(`${pctOf(n.value, T.takeHome)} of take-home`);
+      if (n.each) share.push(`${fmt(n.each)} each`);
+      return { n, ins, outs, share: share.join(', ') };
+    };
+    const rows = (list, key, of) => h('ul', { class: 'fd-rows' }, list.map(l => h('li', {},
+      h('span', {}, lab(l[key])), h('strong', {}, fmt(l.value)), h('small', {}, pctOf(l.value, of)))));
+    // A part-year income: this year's average is shown; say what a full year of it pays.
+    const partNote = n => (n.full ? h('div', { class: 'tip-note' }, `${fmt(n.full)} ${ctx.per} once it is paid (${n.when}). This year has ${n.months} month${n.months === 1 ? '' : 's'} of it, so the box shows the year’s average.`) : null);
+    const tipFor = el => {
+      const node = el.closest('[data-node]'), band = el.closest('[data-from]');
+      if (node) {
+        const { n, ins, outs, share } = about(node.getAttribute('data-node'));
+        const list = outs.length ? outs : ins;
+        return [h('strong', {}, n.label), h('div', { class: 'tip-amt' }, fmt(n.value), h('span', {}, ` ${ctx.per}`)), h('div', { class: 'tip-note' }, share), partNote(n),
+          list.length > 1 ? rows(list.slice(0, 8), outs.length ? 'target' : 'source', n.value) : null,
+          list.length > 8 ? h('div', { class: 'tip-note' }, `and ${list.length - 8} more: click to see them all`) : null];
+      }
+      if (band) {
+        const s0 = band.getAttribute('data-from'), t0 = band.getAttribute('data-to');
+        const l = f.links.find(x => x.source === s0 && x.target === t0);
+        const from = f.nodes.find(x => x.id === s0);
+        return [h('strong', {}, `${lab(s0)} → ${lab(t0)}`), h('div', { class: 'tip-amt' }, fmt(l.value), h('span', {}, ` ${ctx.per}`)),
+          h('div', { class: 'tip-note' }, `${pctOf(l.value, from.value)} of ${from.label.toLowerCase().startsWith('take-home') ? 'take-home' : from.label}`)];
+      }
+      return null;
+    };
+    const place = (x, y) => {
+      const w = pic.clientWidth;
+      tip.style.left = `${Math.max(0, Math.min(x + 16, w - 290))}px`;
+      tip.style.top = `${y + 16}px`;
+    };
+    const show = (el, x, y) => {
+      const body = tipFor(el);
+      if (!body) { tip.hidden = true; if (!pinned) light(null); return; }
+      setKids(tip, ...body);
+      tip.hidden = false;
+      place(x, y);
+      if (!pinned) {
+        const node = el.closest('[data-node]'), band = el.closest('[data-from]');
+        light(node ? node.getAttribute('data-node') : `${band.getAttribute('data-from')}>${band.getAttribute('data-to')}`);
+      }
+    };
+    const showPanel = id => {
+      const { n, ins, outs, share } = about(id);
+      setKids(panel,
+        h('div', { class: 'fd-head' }, h('div', {}, h('h3', {}, n.label), h('p', {}, `${fmt(n.value)} ${ctx.per}: ${share}.`), partNote(n)),
+          h('div', { class: 'controls' },
+            flowEditFor(id) ? h('button', { type: 'button', class: 'btn small', 'data-flow-edit': flowEditFor(id)[0], onclick: () => { const d = $('#flowDlg'); if (d && d.open) d.close(); navigate(flowEditFor(id)[0]); } }, glyph('edit'), `Change ${flowEditFor(id)[1]}`) : null,
+            h('button', { type: 'button', class: 'btn small ghost', onclick: () => pin(null) }, 'Clear'))),
+        h('div', { class: 'fd-cols' },
+          ins.length ? h('div', {}, h('h4', {}, 'Comes from'), rows(ins, 'source', n.value)) : null,
+          outs.length ? h('div', {}, h('h4', {}, 'Goes to'), rows(outs, 'target', n.value)) : null,
+          n.parts && n.parts.length ? h('div', {}, h('h4', {}, 'Made up of'), h('ul', { class: 'fd-rows' }, n.parts.map(x => h('li', {}, h('span', {}, x.label), h('strong', {}, fmt(x.value)), h('small', {}, pctOf(x.value, n.value)))))) : null,
+          !ins.length && !outs.length ? h('p', { class: 'flow-hint' }, 'Nothing more to show for this one.') : null));
+    };
+    const pin = id => {
+      pinned = id && id !== pinned ? id : null;
+      for (const el of q('.pinned')) el.classList.remove('pinned');
+      if (pinned) { for (const el of q(at(pinned))) el.classList.add('pinned'); showPanel(pinned); } else hint();
+      light(pinned);
+    };
+    const rel = e => { const r = pic.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+    svg.addEventListener('pointermove', e => show(e.target, ...rel(e)));
+    svg.addEventListener('pointerleave', () => { tip.hidden = true; light(pinned); });
+    svg.addEventListener('click', e => {
+      const node = e.target.closest('[data-node]');
+      pin(node ? node.getAttribute('data-node') : null);
+    });
+    svg.addEventListener('focusin', e => {
+      const node = e.target.closest('[data-node]');
+      if (!node) return;
+      const r = node.getBoundingClientRect(), b = pic.getBoundingClientRect();
+      show(node, r.right - b.left, r.top - b.top);
+    });
+    svg.addEventListener('focusout', () => { tip.hidden = true; light(pinned); });
+    svg.addEventListener('keydown', e => {
+      const node = e.target.closest('[data-node]');
+      if (node && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); pin(node.getAttribute('data-node')); }
+      if (e.key === 'Escape' && pinned) { e.stopPropagation(); pin(null); }
+    });
+    return side ? h('div', { class: 'flow-big' }, pic, panel) : h('div', { class: 'flow-wrap' }, pic, panel);
+  }
+
+  // Which figures a box in the diagram comes from, to change them.
+  function flowEditFor(id) {
+    if (id === 'spending' || id.startsWith('sp-exp-')) return ['finances/spending', 'spending'];
+    if (/^(pay|net|self|sp|inc)-/.test(id) || id === 'tax' || id.startsWith('pension')) return ['finances/income', 'income'];
+    if (id === 'saving' || id.startsWith('sv-') || id === 'takehome') return ['finances/saving', 'saving'];
+    if (['mortgage', 'interest', 'repaid'].includes(id)) return ['finances/portfolio', 'the mortgage'];
+    if (id === 'from-savings') return ['finances/portfolio', 'balances'];
+    return null;
+  }
+
+  // The diagram, larger, in a window of its own with the detail alongside.
+  function openFlowBig() {
+    const dlg = $('#flowDlg');
+    if (!dlg) return;
+    const p = plan();
+    const f = Sankey.flows(p, model.proj, E, { now: true });
+    const yearly = ws.settings.flowView === 'year';
+    const fmt = v => money(v / (yearly ? 1 : 12));
+    const per = yearly ? 'a year' : 'a month';
+    $('#fdTitle').textContent = `Where the money goes, ${per}`;
+    $('#fdSub').textContent = `This year on average (from ${p.startYear}), in actual pounds. Rest the pointer on a band or a box; click a box to list what flows into and out of it.`;
+    setKids($('#fdBody'), flowPicture({ f, fmt, T: f.totals, per }, { label: `Where the money goes ${per}`, height: 'auto', minHeight: 640, per: 40, gap: 18, width: 1000 }, true));
+    if (!dlg.open) dlg.showModal();
   }
 
   // ---- home: what to do, and when (instructions worked out from the plan)
@@ -1115,45 +1370,22 @@
   // What is owed now, in a word: a mortgage, or loans (a home to buy later, or one owned outright, does not make a card a mortgage).
   const debtWord = () => (plan().accounts.some(a => a.balance > 0 && E.isMortgage(plan(), a)) ? 'mortgage' : 'loans');
 
-  // ---- home: the answer in a few plain sentences, before any figures
+  // ---- Goals: the year-by-year plan, and anything to check first (the goals themselves are the cards above)
   function renderShort() {
     const box = $('#homeShort');
     if (!box) return;
-    const goals = model.goals || [];
-    const say = res => {
-      const pc = Math.round((res.probability || 0) * 100), st = res.status;
-      if (res.goal.type === 'emergency') return st === 'good' ? 'Yes: the cash you keep covers it.' : `Not yet. ${res.summary}`;
-      const lead = st === 'good' ? 'Yes, likely' : st === 'warn' ? 'Possibly' : 'Unlikely as things stand';
-      const what = res.goal.type === 'retire' ? 'the money lasts' : res.goal.type === 'debtFree' ? 'the debts are cleared in time' : 'you get there in time';
-      return `${lead}: ${what} in ${pc} of 100 futures tried.`;
-    };
-    const now = todoItems().filter(x => x.when === 'now').slice(0, 3);
     const su = ws.guides.setup && ws.guides.setup.answers;
     const doubt = B.insights(plan(), model.proj).find(i => i.id === 'spending-missing');
     setKids(box,
-      h('div', { class: 'card-head' }, h('div', {}, h('h2', { id: 'shortTitle' }, 'In short'),
-        h('p', { class: 'sub' }, isExamplePlan() ? 'An example household, to show what Horizon tells you.' : 'What your figures say, in plain words. The detail is further down the page.'))),
       doubt ? h('div', { class: 'short-doubt', id: 'shortDoubt' }, h('strong', {}, `Check this first: ${doubt.title.charAt(0).toLowerCase()}${doubt.title.slice(1)}`),
-        h('p', {}, 'The answers below assume all of that is saved. If it is not, they are too good.'),
+        h('p', {}, 'The chances above assume all of that is saved. If it is not, they are too good.'),
         h('button', { type: 'button', class: 'btn small primary', onclick: openWizard }, 'Go through my spending')) : null,
-      goals.length ? h('ul', { class: 'short-list' }, goals.map(res => {
-        const st = goalStatus(res.probability || 0);
-        return h('li', { class: `short-goal ${st.cls}` },
-          h('span', { class: 'short-ico' }, icon(st.icon)),
-          h('div', {}, h('strong', {}, res.goal.type === 'retire' && !res.retired ? `${res.title}?` : res.title), h('span', {}, say(res)),
-            waysBox(res),
-            h('button', { type: 'button', class: 'short-link', onclick: () => navigate(`goal/${res.goal.id}`) }, 'See why, and what would change it')));
-      })) : h('p', { class: 'short-none' }, 'No goals yet. Add one (stop working at an age, an emergency fund, saving up for something) and Horizon gives a plain answer. ',
-        h('button', { type: 'button', class: 'btn small primary', onclick: () => openGoalWizard() }, '+ Add a goal')),
-      now.length ? h('div', { class: 'short-now' }, h('strong', {}, 'This month'),
-        h('ul', {}, now.map(x => h('li', {}, x.title)))) : null,
       h('div', { class: 'short-plan' },
-        h('div', {}, h('strong', {}, 'Your plan, year by year'),
+        h('div', {}, h('strong', { id: 'shortTitle' }, 'Your plan, year by year'),
           h('span', {}, `Every year from ${plan().startYear} written out: what comes in, what goes out, how much to put where, what each account should hold, and what changes. Read it, print it or save it as a PDF, and follow it.`)),
         h('button', { type: 'button', class: 'btn primary', id: 'shortDossier', onclick: openDossier }, 'Open the plan')),
       su && su.quick === 'yes' ? h('p', { class: 'short-foot' }, 'Worked out from round figures and typical values. ',
         h('button', { type: 'button', class: 'short-link', onclick: () => openSetup() }, 'Make it more exact')) : null);
-    fillWays();
   }
 
   // ---- what would get a goal there: worked out after the page is drawn, one goal at a time
@@ -1200,7 +1432,7 @@
       const r0 = rows[0];
       const from = [[r0.wCash, 'savings'], [(r0.wIsa || 0) + (r0.wGia || 0), 'investments'], [r0.wPension, 'pensions']].filter(x => x[0] > 100).map(x => x[1]);
       add('now', `Spending is about ${money(mp.shortfall)} a month more than comes in`,
-        `The plan takes the difference from ${from.length ? from.join(' and then ') : 'savings'}${r0.wPension > 100 ? ', although pay is still coming in' : ''}, so there is less each year for later, and the answers on Home count on it carrying on. To close the gap: spend less (Your figures → Spending has each item), or more coming in. If the figure looks too high, check the spending typed in: a bank statement shows what really goes out.`,
+        `The plan takes the difference from ${from.length ? from.join(' and then ') : 'savings'}${r0.wPension > 100 ? ', although pay is still coming in' : ''}, so there is less each year for later, and the answers on Goals count on it carrying on. To close the gap: spend less (Present → Spending has each item), or more coming in. If the figure looks too high, check the spending typed in: a bank statement shows what really goes out.`,
         go('Spending', 'finances/spending'));
     }
     // Now: where this month's money goes.
@@ -1289,11 +1521,10 @@
       const by = Math.min(...who.map(x => year0 + R.LISA.openBefore - x.age));
       add(E.ownsHome(p) ? by : 'now', `Open Lifetime ISAs before turning 40: ${who.map(x => x.name).join(' and ')}`, `Even with £1, so the option stays open: up to £4,000 a year each then gets a 25% bonus until 50${E.ownsHome(p) ? ', usable from 60' : ', usable for a first home (up to £450,000) or from 60'}.`, ['Compare the options', () => openComparison('sacrifice-lisa')]);
     }
-    for (const d of p.accounts.filter(a => a.type === 'debt' && !a.excluded && a.balance > 0 && a.fixedUntil > year0)) {
-      add(d.fixedUntil - 1 === year0 ? 'now' : d.fixedUntil - 1, `${d.name}: start looking at new deals`, `The fixed rate ends in ${d.fixedUntil}. Most lenders let you reserve a new rate up to six months ahead at no cost, so if yours ends in the first half of ${d.fixedUntil}, start in the autumn of ${d.fixedUntil - 1}.`, ['Compare rates', () => openComparison('mortgage-rate')], `${d.fixedUntil - 1}-10-01`);
-    }
     for (const d of p.accounts.filter(a => a.type === 'debt' && !a.excluded && a.balance > 0 && a.fixedUntil >= year0)) {
-      add(d.fixedUntil, `${d.name}: the fixed rate ends`, `Compare deals about six months before, to avoid the lender’s standard variable rate. The plan assumes ${d.rateAfterFix === null ? `${d.rate}%` : `${d.rateAfterFix}%`} afterwards.`, ['Compare rates', () => openComparison('mortgage-rate')], `${d.fixedUntil}-06-01`);   // about six months before it ends
+      const f = fixEnd(d);
+      if (f.lookYear >= year0 && !(d.fixedMonth > 0 && f.lookDate < today())) add(f.lookYear === year0 ? 'now' : f.lookYear, `${d.name}: start looking at new deals in ${f.look}`, `The fixed rate ends in ${f.label}. Most lenders let you reserve a new rate up to six months ahead at no cost, so start in ${f.look}: that avoids the lender’s standard variable rate.`, ['Compare rates', () => openComparison('mortgage-rate')], f.lookDate);
+      add(d.fixedUntil, `${d.name}: the fixed rate ends${d.fixedMonth > 0 ? ` in ${f.label}` : ''}`, `Have the new deal ready by then. The plan assumes ${d.rateAfterFix === null ? `${d.rate}%` : `${d.rateAfterFix}%`} afterwards.`, ['Compare rates', () => openComparison('mortgage-rate')], f.endDate);
     }
     const saveOf = r => ({ isa: r.toIsa + (r.toLisa || 0), gia: r.toGia, pen: r.toPension || 0, over: r.overpay, cash: r.toCash });
     const where = r => { const s = saveOf(r); return [[s.isa, 'into ISAs'], [s.pen, 'into pensions (with relief)'], [s.gia, 'into the general account'], [s.over, 'off the mortgage'], [s.cash, 'into cash']].filter(x => x[0] > 0.5 * 12).map(([v, l]) => `${m(v)} a month ${l}`).join(', '); };
@@ -1397,7 +1628,7 @@
       const s = E.pensionStartTrial(p, proj, i);
       if (!s) return;
       const whose = `${x.name === 'You' ? 'your' : `${x.name}’s`} pension`;
-      const how = `How: ask the pension provider for flexi-access drawdown, or to take it as lump sums; each payment is a quarter tax-free and the rest taxed as income. To plan with another age, change “Draws pension pots from” under More options for ${x.name} (Your figures → Assumptions).`;
+      const how = `How: ask the pension provider for flexi-access drawdown, or to take it as lump sums; each payment is a quarter tax-free and the rest taxed as income. To plan with another age, change “Draws pension pots from” under More options for ${x.name} (Goals → Assumptions).`;
       if (s.from === null) {
         add('now', `${x.name}: the pension pot is not needed yet`,
           `Pay, pensions and savings cover the spending in every year of the plan, so it leaves ${whose} (about ${money(s.pot)}) invested. It can be drawn on any time from ${x.pensionAccessAge}, for something big or to help family. From April 2027, what is left in a pension at death counts towards inheritance tax.`,
@@ -1450,12 +1681,12 @@
         const acc = p.accounts.find(a => a.id === r.accountId);
         const has = acc ? (model.est && model.est.byId[acc.id] !== undefined ? model.est.byId[acc.id] : acc.balance) : r.amount;
         add('now', has + 0.5 < r.amount ? `Build the emergency fund in ${where} to ${money(r.amount)}` : `Keep ${money(r.amount)} in ${where} as the emergency fund`,
-          `${has + 0.5 < r.amount ? `It holds about ${money(has)} now, so ${money(r.amount - has)} is still to put aside. ` : ''}Marked on Home as set aside: not for spending or investing. It rises with prices.`, go('Set aside', 'finances/saving'));
+          `${has + 0.5 < r.amount ? `It holds about ${money(has)} now, so ${money(r.amount - has)} is still to put aside. ` : ''}Marked on Present as set aside: not for spending or investing. It rises with prices.`, go('Set aside', 'finances/saving'));
       }
       else if (r.kind === 'saving' && r.dueYear) {
         const spare = Math.max(0, mp.surplus || 0);
         const needs = pots.filter(x => x.kind === 'saving' && x.dueYear).reduce((acc, x) => acc + x.perYear / 12, 0);
-        add('now', `Count about ${money(r.perYear / 12)} a month in ${where} as for ${r.name.toLowerCase()}`, `It is already part of what goes in each month. Home shows it building up to ${money(r.target)} for ${r.dueYear}, spoken for and left out of net worth; then it is taken out to pay.${needs > spare + 1 ? ` All the pots together need about ${money(needs)} a month, more than the ${money(spare)} left over now: the plan pays the difference from savings when each cost comes, so a smaller cost, a later date or more put aside already would help.` : ''}`, go('Set aside', 'finances/saving'));
+        add('now', `Count about ${money(r.perYear / 12)} a month in ${where} as for ${r.name.toLowerCase()}`, `It is already part of what goes in each month. Present shows it building up to ${money(r.target)} for ${r.dueYear}, spoken for and left out of net worth; then it is taken out to pay.${needs > spare + 1 ? ` All the pots together need about ${money(needs)} a month, more than the ${money(spare)} left over now: the plan pays the difference from savings when each cost comes, so a smaller cost, a later date or more put aside already would help.` : ''}`, go('Set aside', 'finances/saving'));
       }
     }
     // Before this tax year ends: what has a deadline, with the plan's own amounts.
@@ -1541,13 +1772,27 @@
     const soon = items.filter(i => i.when === 'now' || i.when === 'tax' || i.when === 'yearly' || i.when <= y0 + 12);
     const later = items.filter(i => !soon.includes(i));
     const label = w => (w === 'now' ? 'Now' : w === 'tax' ? 'This tax year' : w === 'yearly' ? 'Every year' : String(w));
-    const row = i => h('li', { class: `todo-item${i.when === 'now' ? ' now' : ''}`, 'data-when': label(i.when) },
-      h('span', { class: 'todo-when' }, label(i.when)),
-      h('div', { class: 'todo-body' }, h('strong', {}, i.title), h('p', {}, i.text),
-        i.action ? h('button', { type: 'button', class: 'linkish', onclick: i.action[1] }, i.action[0]) : null));
+    // A checklist: tick a step once it is done or set up. A step whose amounts change is a new step.
+    const done = ws.settings.todoDone || {};
+    const key = i => `${label(i.when)}|${i.title}`;
+    const tick = (i, on) => {
+      const d = { ...(ws.settings.todoDone || {}) };
+      if (on) d[key(i)] = today(); else delete d[key(i)];
+      ws.settings.todoDone = d; save(); renderTodo();
+    };
+    const row = i => {
+      const id = `todo-${Math.abs([...key(i)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) | 0, 7))}`;
+      const isDone = !!done[key(i)];
+      return h('li', { class: `todo-item${i.when === 'now' ? ' now' : ''}${isDone ? ' done' : ''}`, 'data-when': label(i.when) },
+        h('input', { type: 'checkbox', id, class: 'todo-check', checked: isDone, 'aria-label': `Done: ${i.title}`, onchange: e => tick(i, e.target.checked) }),
+        h('div', { class: 'todo-body' }, h('label', { for: id }, h('strong', {}, i.title)), h('p', {}, i.text),
+          i.action ? h('button', { type: 'button', class: 'linkish', onclick: i.action[1] }, i.action[0]) : null),
+        h('span', { class: 'todo-when' }, label(i.when)));
+    };
+    const nDone = soon.filter(i => done[key(i)]).length;
     setKids(box,
-      h('div', { class: 'do-head' }, h('h3', {}, 'Your plan, step by step'),
-        h('p', { class: 'sub' }, 'What to pay where now, what changes along the way, and how much to take in retirement. Amounts a month, in the pounds of that year; change the plan and the list follows.'),
+      h('div', { class: 'do-head' }, h('h3', {}, 'Checklist'),
+        h('p', { class: 'sub' }, `${nDone ? `${nDone} of ${soon.length} ticked. ` : ''}What to pay where now, what changes along the way, and how much to take in retirement. Tick a step once it is done or set up. Amounts a month, in the pounds of that year; change the plan and the list follows.`),
         h('button', { type: 'button', class: 'btn small', id: 'todoCalendar', title: 'A calendar file with each step on its date and a reminder that morning, made on this computer.', onclick: downloadCalendar }, glyph('review'), 'Add the steps to my calendar')),
       h('ol', { class: 'todo' }, soon.map(row)),
       later.length ? more('home-todo-later', `Later on (${later.length})`, h('ol', { class: 'todo' }, later.map(row))) : null);
@@ -1583,6 +1828,9 @@
       d.risk ? [h('br'), h('span', { class: 'drv-k down' }, '▼'), `${d.risk.label} `, h('strong', {}, fmt(d.risk))] : null);
   }
 
+  // What "getting there" means for a goal, after "in 100 futures:".
+  const chanceWhat = g => (g.type === 'retire' ? 'the money lasts' : g.type === 'debtFree' ? 'the debts are cleared in time' : g.type === 'emergency' ? 'the cash covers it' : 'you get there in time');
+
   function renderGoalStrip() {
     const box = $('#ovGoalStrip');
     if (!model.goals.length) { setKids(box, goalEmpty()); return; }
@@ -1590,6 +1838,7 @@
       const g = res.goal;
       const st = goalStatus(res.probability);
       const prog = goalProgress(res);
+      const pc = Math.round((res.probability || 0) * 100);
       const open = () => navigate(`goal/${g.id}`);
       return h('article', {
         class: 'goal-tile', style: `--gc:${cssVar(goalColor(g))}`, 'data-goal': g.id, tabindex: '0', role: 'button',
@@ -1597,16 +1846,19 @@
         onclick: open, onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } },
       },
       h('div', { class: 'gt-head' }, goalBadge(g),
-        h('div', { class: 'gt-names' }, h('strong', {}, res.title), h('span', {}, g.name ? E.autoTitle(g, plan()) : GOAL_TYPE_LABEL[g.type]))),
-      h('div', { class: 'gt-body' },
-        h('div', { class: 'ring-wrap small' }, ring(res.probability, `${pct(res.probability)} chance`), h('span', { class: 'ring-centre' }, pct(res.probability))),
-        h('div', { class: 'gt-facts' }, badge(st), h('span', { class: 'gt-when' }, goalWhen(res)),
-          prog && prog.target > 0 ? h('div', { class: 'gt-progress' },
-            h('div', { class: 'gt-bar', role: 'img', 'aria-label': `${pct(Math.min(1, prog.cur / prog.target))} of the target today` }, h('span', { style: `width:${Math.min(100, (prog.cur / prog.target) * 100)}%` })),
-            h('span', {}, progressText(prog, res))) : null)),
+        h('div', { class: 'gt-names' }, h('strong', {}, g.type === 'retire' && !res.retired ? `${res.title}?` : res.title), h('span', {}, g.name ? E.autoTitle(g, plan()) : GOAL_TYPE_LABEL[g.type]))),
+      // The chance, as a number out of 100 futures, a bar and a word.
+      h('div', { class: 'gc-chance' }, h('span', { class: 'gc-num' }, String(pc)), h('span', { class: 'gc-of' }, `in 100 futures: ${chanceWhat(g)}`)),
+      h('div', { class: `gc-meter ${st.cls}`, role: 'img', 'aria-label': `${pc} in 100 futures` }, h('span', { style: `width:${Math.max(1, pc)}%` })),
+      h('div', { class: 'gt-facts' }, badge(st), h('span', { class: 'gt-when' }, goalWhen(res))),
+      prog && prog.target > 0 ? h('div', { class: 'gt-progress' },
+        h('div', { class: 'gt-bar', role: 'img', 'aria-label': `${pct(Math.min(1, prog.cur / prog.target))} of the target today` }, h('span', { style: `width:${Math.min(100, (prog.cur / prog.target) * 100)}%` })),
+        h('span', {}, progressText(prog, res))) : null,
+      waysBox(res),
       (() => { const a = goalActions(res).find(x => x.main); return a ? h('p', { class: 'gt-action' }, h('span', {}, 'This year'), h('strong', {}, `${a.label} ${a.value}`)) : null; })(),
       driverLine(g.id));
     }), 'Goals', 'goals'));
+    fillWays();
   }
 
   // ---- what moves your goals: each typical change simulated against every goal
@@ -2641,10 +2893,10 @@
           h('div', { class: 'fields' },
             h('label', { class: 'field' }, h('span', {}, 'Spend less from age (0 = never)'), num(() => r.slowDownAge, v => { r.slowDownAge = Math.round(v); }, { min: 0, max: 100, label: 'Slow down age' })),
             h('label', { class: 'field' }, h('span', {}, 'Spending from then'), num(() => r.slowDownPct, v => { r.slowDownPct = v; }, { min: 30, max: 150, step: 5, suffix: '%', label: 'Spending later' }))),
-          h('p', { class: 'hint' }, 'Spending often falls from the late 70s, though care costs can rise (Your figures → Spending → Future costs).')),
+          h('p', { class: 'hint' }, 'Spending often falls from the late 70s, though care costs can rise (Present → Spending → Future costs).')),
         sec(5, 'Pensions you will be paid',
           h('div', { class: 'fields' }, sps),
-          h('p', { class: 'hint' }, `Full new State Pension: ${money(R.STATE_PENSION_FULL)} a year. Get your own forecast at gov.uk/check-state-pension.${dbs.length ? ` Also counted: ${dbs.map(i => i.name).join(', ')} (edit in Your figures → Income).` : ''}`)),
+          h('p', { class: 'hint' }, `Full new State Pension: ${money(R.STATE_PENSION_FULL)} a year. Get your own forecast at gov.uk/check-state-pension.${dbs.length ? ` Also counted: ${dbs.map(i => i.name).join(', ')} (edit in Present → Income).` : ''}`)),
         sec(6, 'How sure do you want to be?',
           h('div', { class: 'fields' }, h('label', { class: 'field' }, h('span', {}, 'Confidence'),
             h('select', { onchange: e => { gw.goal.confidence = +e.target.value; r.answers = null; previewRetire(); } }, [70, 75, 80, 85, 90, 95].map(v => h('option', { value: v, selected: gw.goal.confidence === v }, `${v}% of simulated futures`))))),
@@ -3027,7 +3279,7 @@
     if (moneyPage === 'income') { fill('#mpIncome', wkIncome); requestAnimationFrame(updateIncomeTrends); }
     if (moneyPage === 'spending') fill('#mpSpending', wkSpending);
     if (moneyPage === 'saving') { fill('#mpSaving', wkSaving); updateSavingFigures(); }
-    if (moneyPage === 'cashflow') { renderCashflow(); fill('#mpTax', wkTax); }
+    if (moneyPage === 'cashflow') { renderInOut(); renderCashflow(); fill('#mpTax', wkTax); }
     if (moneyPage === 'assumptions') {
       fill('#mpAssumptions', wkAssumptions);
       const fans = h('div'), hist = h('div');
@@ -3651,7 +3903,7 @@
         nowLabel: e => `Now (${e.freq === 'month' ? 'a month' : 'a year'})`,
       }),
       actual,
-      h('p', { class: 'hint' }, 'For a walk-through with typical UK amounts for each category, run the Spending check-up (Your figures → Spending) after the review.'),
+      h('p', { class: 'hint' }, 'For a walk-through with typical UK amounts for each category, run the Spending check-up (Present → Spending) after the review.'),
     ];
   }
 
@@ -3958,7 +4210,7 @@
     });
     setKids($('#udBody'), 
       h('label', { class: 'asof-label' }, h('strong', {}, 'Balances as at'), dateIn),
-      p.accounts.length ? h('div', { class: 'rv-rows' }, rows) : h('p', { class: 'sub' }, 'No accounts yet: add them in Your figures → Portfolio.'));
+      p.accounts.length ? h('div', { class: 'rv-rows' }, rows) : h('p', { class: 'sub' }, 'No accounts yet: add them in Present → Portfolio.'));
     updateUpdateNote();
   }
 
@@ -3976,7 +4228,7 @@
     ud = null;
     renderPlan();
     refresh();
-    toast(`Updated ${n} balance${n === 1 ? '' : 's'}. They show on Home now and fill in your next yearly review.`);
+    toast(`Updated ${n} balance${n === 1 ? '' : 's'}. They show on Present now and fill in your next yearly review.`);
   }
 
   function addManualCheckin(e) {
@@ -5571,7 +5823,8 @@
           a.rate > 0 ? null : `0% = no interest (e.g. family). Not sure? On the statement; typical now: a mortgage about ${QS.MORTGAGE_RATE}%, a loan or car finance about 9%, a credit card about 23%.`));
         main.push(field('Monthly payment', moneyInput(...bind(a, 'payment')), h('span', { 'data-payoff': a.id }, payoffText(a))));
         extra.push(field('Years left on the loan', numInput(...bind(a, 'termYears'), { min: 0, max: 40, label: 'Years left on the loan', rerender: 'accounts' }), '0 = not sure. From the statement; checked against the payment.'));
-        extra.push(field('Rate fixed until', numInput(...bind(a, 'fixedUntil'), { min: 0, max: 2100, rerender: 'accounts' }), '0 = fixed for good. The new rate applies from the following year. Remortgaging, or changing the term? The year the current deal ends: the new rate and term go below.'));
+        if (a.fixedUntil > 0) extra.push(field('Month the fix ends', selectInput([[0, 'Not sure'], ...MONTH_NAME.map((n, k) => [k + 1, n])], () => a.fixedMonth || 0, v => { a.fixedMonth = +v || 0; }, { label: 'Month the fix ends', rerender: 'accounts' }), 'From the mortgage offer. Horizon reminds you to look at new deals about six months before.'));
+        extra.push(field('Rate fixed until', numInput(...bind(a, 'fixedUntil'), { min: 0, max: 2100, rerender: 'accounts' }), '0 = fixed for good. Without a month, the new rate applies from the following year. Remortgaging, or changing the term? The year the current deal ends: the new rate and term go below.'));
         const buy = p.accounts.find(x => x.type === 'property' && x.buyYear >= p.startYear);
         extra.push(field('Written off in', numInput(...bind(a, 'forgiveYear'), { min: 0, max: 2100, label: 'Year the loan is written off' }),
           `0 = paid back in full. E.g. family who will let you off what is left${buy ? ` when you buy ${buy.name} (${buy.buyYear})` : ''}: whatever is still owed then is cleared, at no cost to you.`));
@@ -5658,7 +5911,7 @@
     if (kind === 'saving') Object.assign(base, { eventName: evNames[0] || '', name: evNames[0] || 'Saving up' });
     if (kind === 'budget') {
       const e = items.find(x => x.freq === 'year' && !p.reserves.some(r => r.expenseId === x.id)) || items.find(x => x.freq === 'year') || items[0];
-      if (!e) { toast('Add the spending item first (Your figures → Spending).'); return; }
+      if (!e) { toast('Add the spending item first (Present → Spending).'); return; }
       Object.assign(base, { expenseId: e.id, name: e.name });
     }
     p.reserves.push(E.normalizePlan({ ...p, reserves: [base] }).reserves[0]);
@@ -5689,7 +5942,7 @@
           ? selectInput(evNames.map(n => [n, n]), () => r.eventName, v => { if (!r.name || r.name === r.eventName) r.name = v; r.eventName = v; }, { rerender: 'strategy', label: 'For' })
           : h('span', { class: 'hint' }, 'Add the cost under Spending → One-off events first.')),
           field('Already put aside', moneyInput(() => r.saved || 0, v => { r.saved = v > 0 ? v : null; }, { label: 'Already put aside' }),
-            'What is in the account for it today. Money already there is spoken for, so Home does not count it as free, and only the rest has to be built up.'));
+            'What is in the account for it today. Money already there is spoken for, so the portfolio does not count it as free, and only the rest has to be built up.'));
       } else {
         own.push(field('For', selectInput(items.map(e => [e.id, `${e.name} (${money(e.amount * (e.freq === 'month' ? 12 : 1))} a year)`]), () => r.expenseId, v => {
           const was = items.find(e => e.id === r.expenseId), now = items.find(e => e.id === v);
@@ -5706,7 +5959,7 @@
     const add = addReserveOf;
     return h('div', { class: 'reserves-edit', id: 'reservesEdit' },
       h('div', { class: 'sub-fields' }, h('h3', {}, 'Money set aside')),
-      h('p', { class: 'hint' }, 'Mark the part of an account that is spoken for, so Home shows what is free to use. The plan already counts what each pot pays for (the cash buffer, one-off costs and the spending list), so nothing is taken twice.'),
+      h('p', { class: 'hint' }, 'Mark the part of an account that is spoken for, so Present shows what is free to use. The plan already counts what each pot pays for (the cash buffer, one-off costs and the spending list), so nothing is taken twice.'),
       rows,
       h('div', { class: 'add-row' },
         h('button', { type: 'button', class: 'btn small', onclick: () => add('emergency') }, '+ Emergency fund'),
@@ -6192,7 +6445,8 @@
     setKids($('#ovInsights'),
       h('div', { class: 'do-head' }, h('h3', {}, 'Worth a look'),
         h('p', { class: 'sub' }, `${list.length ? `${list.length} suggestion${list.length === 1 ? '' : 's'} and guides, most important first.` : 'Nothing to look at right now.'} Rules of thumb for ${R.TAX_YEAR}, not financial advice.`)),
-      list.length ? carousel(slides, 'Suggestions') : null,
+      list.length ? h('div', { class: 'sg-grid' }, slides.slice(0, 4)) : null,
+      slides.length > 4 ? more('advice-more-sg', `${slides.length - 4} more`, h('div', { class: 'sg-grid' }, slides.slice(4))) : null,
       h('div', { class: 'sg-foot' },
         more('home-guides', 'All guides', h('div', { id: 'ovGuides' })),
         hiddenCount ? h('button', { type: 'button', class: 'linkish', onclick: () => { ws.dismissed = []; save(); renderSuggestions(); } }, `Show ${hiddenCount} hidden`) : null));
@@ -6382,7 +6636,7 @@
       const firstCash = holders.find(a => a.type === 'cash');
       out.push({
         id: 'reserve-emergency', title: 'Where do you keep your emergency fund?',
-        why: `Money for the unexpected (losing a job, a boiler, the car): usually 3–6 months of spending, in easy-access cash. The plan keeps the cash buffer (${money(p.strategy.cashReserve)}) aside; Home then marks it as set aside in that account, so you know it is not for spending or investing.`,
+        why: `Money for the unexpected (losing a job, a boiler, the car): usually 3–6 months of spending, in easy-access cash. The plan keeps the cash buffer (${money(p.strategy.cashReserve)}) aside; Present then marks it as set aside in that account, so you know it is not for spending or investing.`,
         current: em ? em.accountId || null : null,
         fromPlan: true,
         options: holders.map(a => ({ value: a.id, label: a.name, text: a.type === 'cash' || a.holding === 'cash' ? 'Reachable at once, and it doesn’t fall.' : 'Invested: it can fall just when it is needed, and takes a few days to sell.', recommended: a === firstCash }))
@@ -6397,7 +6651,7 @@
         const rec = holders.find(a => (far ? ['isa', 'gia'] : ['cash']).includes(a.type)) || holders[0];
         out.push({
           id: `reserve-saving-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, title: `Where does the money for “${name}” build up?`,
-          why: `The plan has ${money(evs[0].amount)} for it in ${evs[0].year}, then again every ${evs[1].year - evs[0].year} years (today’s money). Putting a little aside each year means it is there when needed; Home shows how much of the account is for it, so it isn’t spent on something else.`,
+          why: `The plan has ${money(evs[0].amount)} for it in ${evs[0].year}, then again every ${evs[1].year - evs[0].year} years (today’s money). Putting a little aside each year means it is there when needed; Present shows how much of the account is for it, so it isn’t spent on something else.`,
           current: cur ? cur.accountId || null : null,
           fromPlan: true,
           options: holders.map(a => ({ value: a.id, label: a.name, text: a.type === 'cash' ? 'Safe; earns interest.' : 'Invested until needed: grows more, can dip.', recommended: a === rec }))
@@ -6410,7 +6664,7 @@
         const cur = p.reserves.find(r => r.kind === 'budget' && r.expenseId === e.id);
         out.push({
           id: `reserve-budget-${e.id}`, title: `Follow “${e.name}” as a yearly budget?`,
-          why: `The plan counts ${money(e.amount)} a year as spent. In practice it sits in the bank until it is, and some years not all of it goes, so balances differ from the plan. As a budget, Home shows it as available until spent, and each yearly review asks how much is left: kept for the year after, or freed up to invest.`,
+          why: `The plan counts ${money(e.amount)} a year as spent. In practice it sits in the bank until it is, and some years not all of it goes, so balances differ from the plan. As a budget, Present shows it as available until spent, and each yearly review asks how much is left: kept for the year after, or freed up to invest.`,
           current: cur ? cur.accountId || null : null,
           fromPlan: true,
           options: (cashes.length ? cashes : holders).map((a, i) => ({ value: a.id, label: `Yes, in ${a.name}`, text: 'Shown there as set aside until spent.', recommended: i === 0 }))
@@ -6429,7 +6683,7 @@
         options: [
           { value: 'yes', label: 'Yes, already', text: 'Nothing to do.' },
           { value: 'will', label: 'Not yet, I will', text: 'Worth doing: it is free money.', recommended: true },
-          { value: 'no', label: 'No', text: 'The suggestion stays on Home.' },
+          { value: 'no', label: 'No', text: 'The suggestion stays on Next steps.' },
         ],
         apply: (q, v) => { if (v !== 'no') ws.dismissed = [...new Set(ws.dismissed.concat([`uss-match-${x.id}`]))]; },
       });
@@ -6567,7 +6821,7 @@
           intro: 'Change your plan, keep it as a scenario to compare, or just leave it as something you looked at.',
           render: s => h('div', { class: 'gd-choices' },
             [['plan', `Update my plan: ${people().find(y => y.id === s.who).name} retires at ${s.age}`, 'Your goals and every chart use it from now on.'],
-              ['scenario', 'Save it as a scenario', 'Your plan stays as it is; compare them in Scenarios.'],
+              ['scenario', 'Save it as a scenario', 'Your plan stays as it is; compare them in Next steps → Scenarios.'],
               ['look', 'Just looking', 'Nothing changes.']].map(([v, t, sub]) => h('label', { class: 'radio-card' },
               h('input', { type: 'radio', name: 'gdKeep', value: v, checked: s.keep === v, onchange: () => { s.keep = v; } }),
               h('span', {}, h('strong', {}, t), h('small', {}, sub))))),
@@ -6583,7 +6837,7 @@
           ws.scenarios.push({ id: E.uid(), name, plan: q });
           save();
           renderScenarioPicker();
-          return `Saved “${name}”. Compare it in Scenarios.`;
+          return `Saved “${name}”. Compare it in Next steps → Scenarios.`;
         }
         return null;
       },
@@ -6850,12 +7104,13 @@
 
   // ------------------------------------------------------------------ chrome: navigation, notifications, theme, files
 
-  // Tabs: Home, one per goal, Finances, Scenarios. Addresses from earlier layouts still work.
+  // Tabs: Present (this month's money), Goals (the "home" view: where you're heading), Next steps, one
+  // per goal, then Your figures, Scenarios. Addresses from earlier layouts still work.
   const LEGACY = {
-    overview: 'home', goals: 'home', plan: 'finances/portfolio', cashflow: 'finances/cashflow', workings: 'finances/portfolio',
+    overview: 'home', goals: 'home', future: 'home', now: 'present', todo: 'advice', plan: 'finances/portfolio', cashflow: 'finances/cashflow', workings: 'finances/portfolio',
     montecarlo: 'finances/assumptions', outlook: 'finances/assumptions', progress: 'finances/history', review: 'finances/history',
   };
-  let route = { tab: 'home', sub: null };
+  let route = { tab: 'present', sub: null };
 
   // "#goal/<id>" opens a goal's tab; "#finances/<page>" a Finances page; otherwise a tab.
   function parseRoute(hash) {
@@ -6864,7 +7119,7 @@
     const [a, b] = s.split('/');
     if (a === 'goal' && b) return { tab: 'goal', sub: decodeURIComponent(b) };
     if (a === 'finances' || a === 'money') return { tab: 'finances', sub: MONEY_PAGES.some(x => x[0] === b) ? b : moneyPage };
-    return { tab: ['home', 'scenarios'].includes(a) ? a : 'home', sub: null };
+    return { tab: ['present', 'home', 'advice', 'scenarios'].includes(a) ? a : 'present', sub: null };
   }
   const routeHash = r => (r.tab === 'goal' ? `goal/${encodeURIComponent(r.sub)}` : r.tab === 'finances' ? `finances/${r.sub}` : r.tab);
 
@@ -6880,32 +7135,76 @@
   // A short name for a goal's tab.
   const goalTabName = g => g.name || ({ debtFree: 'Mortgage-free', retire: 'Retirement', emergency: 'Emergency fund', passiveIncome: 'Passive income' }[g.type]) || E.autoTitle(g, plan());
 
-  // Home, the goals (each in its colour, + to add), then Finances and Scenarios at the right.
+  // Present, Goals and Next steps, the goals (each in its colour, + to add), then Finances and Scenarios at the right.
   // On a phone the right-hand pair stays pinned while the goals scroll under it.
   function renderTabs() {
-    const goals = plan().goals;
     const tab = (key, label, extra = {}) => h('button', {
       role: 'tab', type: 'button', 'data-tab': key, 'aria-selected': String(tabKey(route) === key), class: extra.cls || null, style: extra.style || null,
       onclick: () => navigate(key),
-    }, extra.icon || null, label);
+    }, extra.icon || null, label, extra.after || null);
+    const nowCount = model ? todoItems().filter(x => x.when === 'now').length : 0;
     setKids($('#tabList'),
-      tab('home', 'Home'),
-      h('div', { class: 'goal-tabs', role: 'presentation' },
-        h('span', { class: 'tab-group-label', 'aria-hidden': 'true' }, 'Goals'),
-        goals.map(g => tab(`goal/${g.id}`, goalTabName(g), { cls: 'goal-tab', style: `--gc:${cssVar(goalColor(g))}`, icon: glyph(ICON_GLYPH[g.icon] || 'goal') })),
-        h('button', { type: 'button', class: 'tab-add', title: 'Add a goal', 'aria-label': 'Add a goal', onclick: () => openGoalWizard() }, '+')),
+      h('div', { class: 'main-tabs', role: 'presentation' },
+        tab('present', 'Present', { icon: glyph('layers') }),
+        tab('home', 'Goals', { icon: glyph('goal') }),
+        tab('advice', 'Next steps', { icon: glyph('tip'), after: nowCount ? h('span', { class: 'tab-count', 'aria-label': `${nowCount} to do now` }, String(nowCount)) : null })),
       h('div', { class: 'side-tabs', role: 'presentation' },
-        tab(`finances/${moneyPage}`, 'Your figures'),
-        tab('scenarios', 'Scenarios'),
-        h('button', { type: 'button', class: 'tab-plan', id: 'tabDossier', title: 'What to expect and what to do each year: read it, print it or save it as a PDF', onclick: openDossier }, glyph('review'), 'Plan, year by year')));
+        h('button', { type: 'button', class: 'tab-plan', id: 'tabDossier', title: 'What to expect and what to do each year: read it, print it or save it as a PDF', onclick: openDossier }, glyph('review'), 'Year by year')));
   }
-  const tabKey = r => (r.tab === 'goal' ? `goal/${r.sub}` : r.tab === 'finances' ? `finances/${moneyPage}` : r.tab);
+  // Each section and its pages: the figures sit with the section they describe (what comes in and
+  // goes out each month with Present; balances, the years ahead and the assumptions with Goals), and
+  // Scenarios with Next steps.
+  const AREAS = {
+    present: [['present', 'This month'], ['finances/income', 'Income'], ['finances/spending', 'Spending'], ['finances/saving', 'Saving & investing'], ['finances/portfolio', 'Portfolio'], ['finances/history', 'Past reviews']],
+    home: [['home', 'Overview'], ['finances/cashflow', 'Cash flow & tax'], ['finances/assumptions', 'Assumptions']],
+    advice: [['advice', 'What to do'], ['scenarios', 'Scenarios']],
+  };
+  const routeKey = r => (r.tab === 'finances' ? `finances/${r.sub}` : r.tab === 'goal' ? `goal/${r.sub}` : r.tab);
+  const sectionOf = r => Object.keys(AREAS).find(k => AREAS[k].some(([x]) => x === routeKey(r))) || null;
+  // A goal's own page belongs to Goals (its card is there); the header has no goal pills.
+  const tabKey = r => (r.tab === 'goal' ? 'home' : sectionOf(r) || r.tab);
+
+  // On a page of figures (or Scenarios): a way back to its section. The pages are reached from
+  // the pencil on each card (Present, Goals) and the Scenarios card on Next steps.
+  function renderSubNav() {
+    const nav = $('#subNav');
+    if (!nav) return;
+    const sec = sectionOf(route);
+    const deep = sec && routeKey(route) !== sec;
+    nav.hidden = !deep;
+    if (!deep) { setKids(nav); return; }
+    const name = { present: 'Present', home: 'Goals', advice: 'Next steps' }[sec];
+    setKids(nav, h('a', { href: `#${sec}`, class: 'back-link', id: 'backLink', onclick: e => { e.preventDefault(); navigate(sec); } }, `← Back to ${name}`));
+  }
+
+  // A pencil in a card's corner: the figures behind the card, to change them.
+  const PENS = {
+    '#presentFlow': [['finances/income', 'Income'], ['finances/spending', 'Spending'], ['finances/saving', 'Saving & investing']],
+    '#homePortfolio': [['finances/portfolio', 'Balances and accounts'], ['finances/history', 'Past reviews']],
+    '#homeChartCard': [['finances/assumptions', 'Assumptions'], ['finances/cashflow', 'Cash flow & tax']],
+  };
+  function penMenu(items) {
+    return h('details', { class: 'pen-menu' },
+      h('summary', { 'aria-label': 'Change the figures behind this', title: 'Change the figures behind this' }, glyph('edit')),
+      h('div', { class: 'pen-list' }, h('span', { class: 'pen-head' }, 'Change'),
+        items.map(([k, l]) => h('a', { href: `#${k}`, 'data-pen': k, onclick: e => { e.preventDefault(); e.currentTarget.closest('details').open = false; navigate(k); } }, l))));
+  }
+  function addPens() {
+    for (const [sel, items] of Object.entries(PENS)) {
+      const card = $(sel);
+      if (!card || card.querySelector(':scope > .pen-menu')) continue;
+      card.classList.add('has-pen');
+      card.append(penMenu(items));
+    }
+  }
+
 
   function routeChrome(r) {
     route = r;
     if (r.tab === 'finances') moneyPage = r.sub;
     for (const v of $$('main > .view')) v.hidden = v.id !== `view-${r.tab}`;
     renderTabs();
+    renderSubNav();
     if (model) renderScenarioPicker();
   }
 
@@ -6928,11 +7227,14 @@
   // Draw whatever is on screen.
   function renderView() {
     const r = route;
+    if (r.tab === 'present') renderPresent();
     if (r.tab === 'home') renderHome();
+    if (r.tab === 'advice') renderAdvice();
     if (r.tab === 'goal') renderGoalPage(r.sub);
     if (r.tab === 'finances') renderMoneyPage();
     if (r.tab === 'scenarios') renderScenarios();
     renderInflationSwitches();
+    addPens();
   }
 
   // ---- "Adjust for inflation": future amounts in today's money (on) or in the pounds of
@@ -7009,8 +7311,8 @@
         h('div', {}, h('strong', {}, n.title), h('p', {}, n.text),
           n.actions.length ? h('div', { class: 'add-row' }, n.actions.map(([label, fn], i) => h('button', { type: 'button', class: `btn small${i === 0 ? ' primary' : ''}`, onclick: () => { $('#notifyMenu').open = false; fn(); } }, label))) : null))))
         : h('p', { class: 'sub' }, 'Nothing needs doing. Horizon will remind you when your figures are a month old and when the yearly review comes round.'),
-      list.length ? h('p', { class: 'notify-foot' }, 'Also at the top of Home’s to-do list.') : null);
-    // The same, at the top of Home's to-do list.
+      list.length ? h('p', { class: 'notify-foot' }, 'Also at the top of Next steps.') : null);
+    // The same, at the top of Next steps' to-do list.
     const needs = $('#ovNeeds');
     if (needs) setKids(needs, list.length ? h('ul', { class: 'needs-list' }, list.map(n => h('li', { class: `needs-item ${n.tone}`, 'data-notify': n.id },
       h('span', { class: 'ins-ico' }, glyph(n.icon)),
@@ -7024,7 +7326,7 @@
     const pill = $('#scenarioPill');
     pill.hidden = ws.scenarios.length < 2;
     setKids(pill, h('span', { class: 'rv-k' }, 'Scenario'), h('strong', {}, scenario().name));
-    pill.title = 'Showing this scenario. Switch or compare in Scenarios.';
+    pill.title = 'Showing this scenario. Switch or compare in Next steps → Scenarios.';
     // Not the main plan: a banner across the page says so, with the way back.
     const banner = $('#scenBanner'), main = ws.scenarios[0];
     banner.hidden = ws.activeId === main.id;
@@ -7270,7 +7572,7 @@
   let babyYear = 0;   // the year the baby buttons set up (0: next year)
   function babyChange(pid) {
     const p = plan(), who = people()[E.personIndex(p, pid)];
-    if (!p.income.some(i => i.kind === 'salary' && i.owner === pid && E.incomeAfterCosts(i, p, 1) > 0.5)) { toast(`Add ${who.name === 'You' ? 'your' : `${who.name}’s`} pay first (Your figures → Income), then come back to this.`); return null; }
+    if (!p.income.some(i => i.kind === 'salary' && i.owner === pid && E.incomeAfterCosts(i, p, 1) > 0.5)) { toast(`Add ${who.name === 'You' ? 'your' : `${who.name}’s`} pay first (Present → Income), then come back to this.`); return null; }
     const r = SI.addBaby(p, { who: pid, year: babyYear || p.startYear + 1 });
     for (const id of r.added) editing.add(id);
     renderPlan();
@@ -7290,7 +7592,7 @@
   }
   function openJobDraft(pid, gap = true) {
     const p = plan(), y = p.startYear + 1, cur = currentPay(p, pid);
-    if (!cur) { toast('Add the pay first (Your figures → Income), then come back to this.'); return; }
+    if (!cur) { toast('Add the pay first (Present → Income), then come back to this.'); return; }
     jobDraft = { pid, gap, endY: y, endM: gap ? 6 : 8, startY: y, startM: gap ? 10 : 9, amount: 0 };
     renderSection('income');
     const el = $(`[data-jobdraft="${pid}"]`);
@@ -7321,7 +7623,7 @@
   function jobChange(pid, gap = true, d = null) {
     const p = plan(), y = p.startYear + 1;
     const cur = currentPay(p, pid);
-    if (!cur) { toast('Add the pay first (Your figures → Income), then come back to this.'); return null; }
+    if (!cur) { toast('Add the pay first (Present → Income), then come back to this.'); return null; }
     const o = d || { endY: y, endM: gap ? 6 : 8, startY: y, startM: gap ? 10 : 9, amount: 0 };
     const next = JSON.parse(JSON.stringify(cur));
     Object.assign(cur, { endRef: 'year', toYear: o.endY, toMonth: o.endM });
@@ -7374,7 +7676,7 @@
         add: people().map(x => [people().length > 1 ? `${x.name} takes the leave` : 'Set up the baby', () => { goIncome(); babyChange(x.id); }]) },
       { title: 'A child’s savings you look after', how: 'A Junior ISA or savings in a child’s name are theirs, so list them without counting them: add the account and, under More options, turn off “Count this account”.',
         add: [['Child’s savings (not counted)', () => { goAccounts(); addAccountOf('cash', { name: 'Child’s savings', excluded: true, note: 'In the child’s name' }); }]] },
-      { title: 'An inheritance you may get', how: 'A one-off amount received in a year, in today’s money (after any inheritance tax). Because it is uncertain, most people leave it out of their plan and try it in a copy (Scenarios → Duplicate).',
+      { title: 'An inheritance you may get', how: 'A one-off amount received in a year, in today’s money (after any inheritance tax). Because it is uncertain, most people leave it out of their plan and try it in a copy (Next steps → Scenarios → Duplicate).',
         add: [['Inheritance', () => { goSpend(); addEventOf({ name: 'Inheritance', kind: 'income', year: yearsFrom(15), note: 'Uncertain' }); }]] },
     ] },
     { title: 'Work, benefits and tax', stages: ['starting', 'building'], items: [
@@ -7391,8 +7693,8 @@
           ['Attendance Allowance', () => { goIncome(); const x = people().reduce((a, b) => (b.age > a.age ? b : a)); addIncomeOf('other', { owner: x.id, name: plan().household.region === 'scotland' ? 'Pension Age Disability Payment' : 'Attendance Allowance', tax: 'none', amount: Math.round(R.ATTENDANCE_ALLOWANCE.lower * 52), freq: 'year', inflationLinked: true, startRef: 'age', startAge: Math.max(x.age, x.statePensionAge, 80), endRef: 'end' }); }]] },
       { title: 'A lodger', how: 'Rent from a lodger is tax-free up to £7,500 a year under Rent a Room: add it as Rent with no tax. Above that, choose UK income tax.',
         add: [['Lodger', () => { goIncome(); addIncomeOf('rental', { owner: 'joint', name: 'Lodger', tax: 'none', endRef: 'year', toYear: yearsFrom(3) }); }]] },
-      { title: 'Living abroad, or UK tax does not apply', how: 'On Your figures → Assumptions, under Household, turn off “Work out UK tax”: every amount is then taken as already taxed. Incomes can still carry their own flat tax rate.',
-        add: [['Switch off UK tax', () => { plan().household.ignoreTax = true; renderPlan(); refresh(); toast('UK tax is off: amounts are taken as already taxed. Turn it back on under Your figures → Assumptions → Household.'); }]] },
+      { title: 'Living abroad, or UK tax does not apply', how: 'On Goals → Assumptions, under Household, turn off “Work out UK tax”: every amount is then taken as already taxed. Incomes can still carry their own flat tax rate.',
+        add: [['Switch off UK tax', () => { plan().household.ignoreTax = true; renderPlan(); refresh(); toast('UK tax is off: amounts are taken as already taxed. Turn it back on under Goals → Assumptions → Household.'); }]] },
     ] },
     { title: 'Home and property', stages: ['starting', 'nearing'], items: [
       { title: 'Buying a first home', how: 'Add the home as “Buying it later”: the year, today’s price, the deposit and the mortgage. In that year the deposit comes from your savings (a Lifetime ISA for a first home is paid out then) and the mortgage starts. End your rent in that year and add stamp duty and moving costs as a one-off.',
@@ -7644,7 +7946,7 @@
           h('div', { class: 'st-recipes' }, g.items.map(r => h('div', { class: 'st-recipe' },
             h('p', { class: 'st-q' }, h('strong', {}, r.title), sInfo(r.title, r.how)),
             r.add ? sAdds(...r.add.map(([label, fn]) => sAdd(`+ ${label}`, fn))) : null))))),
-        sTip('Not sure it will happen (an inheritance, a pay rise, help from family)? Leave it out of your plan and try it in a copy instead: Scenarios → Duplicate. Your plan then stays on the safe side.'),
+        sTip('Not sure it will happen (an inheritance, a pay rise, help from family)? Leave it out of your plan and try it in a copy instead: Next steps → Scenarios → Duplicate. Your plan then stays on the safe side.'),
       ],
     },
     {
@@ -7653,7 +7955,7 @@
         const rs = plan().reserves;
         const KIND = { emergency: 'Emergency fund', saving: 'Saving up', budget: 'Yearly budget' };
         return [
-          sText('Mark the part of an account that is already spoken for, so Home shows what is free to use. Nothing is counted twice.'),
+          sText('Mark the part of an account that is already spoken for, so Present shows what is free to use. Nothing is counted twice.'),
           sAdds(sAdd('+ Emergency fund', () => addReserveOf('emergency')), sAdd('+ Saving up for a cost', () => addReserveOf('saving')), sAdd('+ Yearly budget', () => addReserveOf('budget'))),
           sFields(
             sField('Emergency fund', 'Money kept for the unexpected (losing a job, a big repair): usually 3–6 months of spending, in an easy-access account. Not to be spent or invested. It still counts in net worth.'),
@@ -7724,10 +8026,10 @@
         sText('Your plan is kept in this browser only. Save it to a file and keep it somewhere safe: it is how you open it on another computer, and a backup if the browser is cleared.'),
         sAdds(h('button', { type: 'button', class: 'btn small primary', onclick: exportFile }, 'Save to a file')),
         sFields(
-          sField('Each year', 'Each autumn, the yearly review swaps the estimates for your real balances and shows how close the plan was. Home reminds you.'),
-          sField('In between', 'Update a few balances whenever you like (Home → Update balances): the plan moves on from them.'),
+          sField('Each year', 'Each autumn, the yearly review swaps the estimates for your real balances and shows how close the plan was. Horizon reminds you.'),
+          sField('In between', 'Update a few balances whenever you like (Next steps → Update balances): the plan moves on from them.'),
         ),
-        sText('That is everything. Home now shows where you are heading, and the plan is written out year by year to read, print and follow.'),
+        sText('That is everything. Goals now shows how each goal is doing, and the plan is written out year by year to read, print and follow.'),
         sAdds(h('button', { type: 'button', class: 'btn small primary', id: 'setupDossier', onclick: openDossier }, 'Open the plan, year by year')),
       ],
     },
@@ -7987,7 +8289,7 @@
           : a.move && (a.home === 'family' || a.home === 'rent') && !(a.moveRent > 0) ? 'Please type roughly what the rent would be, or untick that box.'
             : a.move && a.home !== 'family' && (a.home === 'mortgage' || a.home === 'own') && !(a.movePrice > 0) ? 'Please type roughly what the next home would cost, or untick that box.'
               : a.move && (a.home === 'mortgage' || a.home === 'own') && !(a.homeValue > 0) ? 'Please type roughly what the home is worth first.'
-                : a.move && (a.home === 'mortgage' || a.home === 'own') && a.movePrice > a.homeValue ? 'This is for moving somewhere cheaper than the home now. A dearer home with a new mortgage can be added under Your figures afterwards.' : ''),
+                : a.move && (a.home === 'mortgage' || a.home === 'own') && a.movePrice > a.homeValue ? 'This is for moving somewhere cheaper than the home now. A dearer home with a new mortgage can be added afterwards (Present → Portfolio).' : ''),
     });
     out.push({
       id: 'debts', title: 'Anything you owe',
@@ -8105,7 +8407,7 @@
             remove);
         }),
         h('div', {}, h('button', { type: 'button', class: 'btn', id: 'qsAddBig', onclick: () => { a.big.push({ kind: 'cost', name: '', amount: 0, year: ctx.startYear + 2 }); renderQuick(true); } }, a.big.length ? '+ Add another' : '+ Add something coming up')),
-        qsNote('Costs and money coming in are in today’s money: Horizon raises a cost with prices by its year. A new pay is the figure you expect then; it rises as pay does afterwards. Months out of work between jobs cannot be answered here: afterwards, “Your figures” → Income has a button for it (“A change of job”), and everything here can be changed there too.'),
+        qsNote('Costs and money coming in are in today’s money: Horizon raises a cost with prices by its year. A new pay is the figure you expect then; it rises as pay does afterwards. Months out of work between jobs cannot be answered here: afterwards, Present → Income has a button for it (“A change of job”), and everything here can be changed there too.'),
       ],
       check: () => (a.big.some(b => b.amount > 0 && !(b.year >= ctx.startYear && b.year <= ctx.startYear + 60)) ? `Please type a year from ${ctx.startYear} on for each one.` : ''),
     });
@@ -8171,7 +8473,7 @@
     afterImport();
     navigate('home');
     window.scrollTo(0, 0);
-    toast('Your plan is ready. This page says how you are doing; “Plan, year by year” at the top writes out what to do each year. Everything can be changed under “Your figures”.');
+    toast('Your plan is ready. Present shows this month’s money and what you have, Goals how you are doing and Next steps what to do; “Year by year” at the top writes out the plan for every year. Everything can be changed later, on the pages under Present and Future.');
   }
 
   // ------------------------------------------------------------------ the dossier
@@ -8442,7 +8744,7 @@
     for (let el = t; el && el !== main; el = el.parentElement) {
       if (el !== t) el.classList.add('setup-path');
       // The page's own menu stays, so it is always possible to walk away from the step.
-      for (const sib of el.parentElement.children) if (sib !== el && sib.id !== 'moneyNav' && !sib.querySelector('#moneyNav')) sib.classList.add('setup-away');
+      for (const sib of el.parentElement.children) if (sib !== el && sib.id !== 'moneyNav' && sib.id !== 'subNav' && !sib.querySelector('#moneyNav')) sib.classList.add('setup-away');
     }
   }
 
@@ -8485,7 +8787,7 @@
           SETUP_STEPS.map((s, k) => h('option', { value: String(k), selected: k === setupStep }, `${k + 1}. ${s.title}`))),
         setupStep < n - 1
           ? h('button', { type: 'button', class: 'btn small primary', id: 'setupNext', onclick: () => goSetupStep(setupStep + 1) }, 'Next step')
-          : h('button', { type: 'button', class: 'btn small primary', id: 'setupNext', onclick: () => { closeSetup(); toast('Your plan is set up. Home shows where you are heading and what to do.'); } }, 'Finish')));
+          : h('button', { type: 'button', class: 'btn small primary', id: 'setupNext', onclick: () => { closeSetup(); toast('Your plan is set up. Present shows this month’s money, Goals where you are heading and Next steps what to do.'); } }, 'Finish')));
   }
 
   // Keep the panel's "so far" lists in step with edits on the page.
@@ -8620,6 +8922,11 @@
     $('#ovAddGoal').addEventListener('click', () => openGoalWizard());
     $('#gdBack').addEventListener('click', () => { if (guide && guide.step > 0) { guide.step--; renderGuide(); } });
     $('#gdClose').addEventListener('click', () => $('#guideDlg').close());
+    $('#fdClose').addEventListener('click', () => $('#flowDlg').close());
+    // A pencil's menu closes on a click anywhere else, or Escape.
+    document.addEventListener('click', e => { for (const d of $$('.pen-menu[open]')) if (!d.contains(e.target)) d.open = false; });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') for (const d of $$('.pen-menu[open]')) d.open = false; });
+    $('#adviceScenOpen').addEventListener('click', () => navigate('scenarios'));
     $('#lwBack').addEventListener('click', () => { if (lw.step > 0) { lw.step--; renderLifeWizard(); } });
     $('#lwClose').addEventListener('click', () => $('#lifeWiz').close());
     $('#lwForm').addEventListener('submit', e => e.preventDefault());

@@ -13,16 +13,20 @@ async function openApp(page, hash = '', opts = {}) {
   page.on('console', m => { if (m.type() === 'error') problems.push(`console: ${m.text()}`); });
   page.on('request', r => { if (!/^(file|data|blob):/.test(r.url())) external.push(r.url()); });
   page.on('dialog', d => d.accept());
-  await page.goto(APP_URL + (opts.setup || opts.quick ? '' : '?nosetup') + (hash ? `#${hash}` : ''));
+  // The app opens on Present; most tests start from Goals (the "home" view), so they ask for it.
+  const start = hash || (opts.landing ? '' : 'home');
+  await page.goto(APP_URL + (opts.setup || opts.quick ? '' : '?nosetup') + (start ? `#${start}` : ''));
   await page.waitForFunction(() => window.__horizon && window.__horizon.model);
   // A first visit opens the quick start; tests of the full guide go straight to that.
   if (opts.setup) await page.evaluate(() => { const d = document.querySelector('#quickDlg'); if (d.open) d.close(); window.__horizon.openSetup(0); });
   return { problems, external };
 }
 
-// A top-level tab: 'home', 'finances', 'scenarios' (goals have their own, see openGoal).
+// A top-level tab: 'present', 'home' (Goals), 'advice'; 'finances' and 'scenarios' open those pages (goals have their own, see openGoal).
 async function tab(page, name) {
-  await page.click(name === 'finances' ? '.tab-list button[data-tab^="finances/"]' : `.tab-list button[data-tab="${name}"]`);
+  // Your figures and Scenarios are pages inside the sections now (figures under Present and Goals, Scenarios under Next steps).
+  if (name === 'finances' || name === 'scenarios') await page.evaluate(n => window.__horizon.navigate(n === 'finances' ? 'finances/portfolio' : n), name);
+  else await page.click(`.tab-list button[data-tab="${name}"]`);
   await page.waitForTimeout(150);
 }
 
@@ -30,8 +34,8 @@ async function tab(page, name) {
 async function go(page, route) {
   const [top, sub] = route.split('/');
   if (top === 'finances' && sub) {
-    if (!(await page.locator('#view-finances').isVisible())) await tab(page, 'finances');
-    await page.click(`#moneyNav a[href="#finances/${sub}"]`);
+    // The pages of figures sit in their section's row of pages (Present or Future).
+    await page.evaluate(r => window.__horizon.navigate(r), route);
     await page.waitForTimeout(150);
     return;
   }
@@ -64,6 +68,8 @@ async function editAll(page, section) {
 
 // Home portfolio: groups (available now, locked away…) start folded; open them all.
 async function openGroups(page) {
+  // The portfolio is on Present.
+  if (!(await page.locator('#homePortfolio').isVisible())) await tab(page, 'present');
   const rows = page.locator('#homePortfolio .pf-row.access:not(.open)');
   for (let i = 0; i < 8 && await rows.count(); i++) { await rows.first().click(); await page.waitForTimeout(30); }
 }

@@ -11,8 +11,59 @@ test.describe('Horizon app', () => {
     expect(tracker.external, 'no network requests leave the browser').toEqual([]);
   });
 
+  test('opens on Present: where this month’s money goes, as a flow and as a table', async ({ page }) => {
+    await openApp(page, '', { landing: true });
+    await expect(page.locator('.tab-list button[data-tab="present"]')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('.main-tabs button')).toHaveText([/Present/, /Goals/, /Next steps/]);
+    const flow = page.locator('#presentFlow');
+    await expect(flow.locator('h2')).toHaveText('Where the money goes, a month');
+    // No figure tiles over the diagram: the diagram carries the amounts.
+    await expect(flow.locator('.flow-sum, .io-fig')).toHaveCount(0);
+    for (const label of ['Alex’s pay', 'Take-home', 'Tax & NI', 'Spending', 'Mortgage', 'Saving & investing', 'Interest', 'Paid off']) await expect(flow.locator('svg.sankey')).toContainText(label);
+    // The same as a table, and a year at a time.
+    await flow.locator('[data-flow-table="true"]').click();
+    await expect(flow.locator('table.flow-table')).toContainText('Take-home');
+    // Coming in, less what is taken off, is the take-home.
+    const num = t => +t.replace(/[^0-9]/g, '');
+    const cell = async label => num(await flow.locator('table.flow-table tr', { has: page.locator('th', { hasText: label }) }).first().locator('td').innerText());
+    const off = (await flow.locator('table.flow-table tbody tr td').allInnerTexts()).filter(t => t.startsWith('−')).reduce((a, t) => a + num(t), 0);
+    expect(Math.abs(await cell(/^Coming in, in all$/) - off - await cell(/^Take-home$/))).toBeLessThanOrEqual(3);
+    await flow.locator('[data-flow="year"]').click();
+    await expect(flow.locator('h2')).toHaveText('Where the money goes, a year');
+    expect(await page.evaluate(() => [window.__horizon.ws.settings.flowView, window.__horizon.ws.settings.flowTable])).toEqual(['year', true]);
+    // One pension band per person; every spending item has its own box.
+    await flow.locator('[data-flow-table="false"]').click();
+    await expect(flow.locator('svg.sankey')).toContainText('Alex’s pension');
+    await expect(flow.locator('svg.sankey [data-node^="sp-exp-"]')).toHaveCount(7);
+    await expect(flow.locator('svg.sankey')).not.toContainText('Smaller costs');
+    // Hover a box for its detail; click it to keep it lit and list what flows in and out.
+    await flow.locator('svg.sankey [data-node="spending"] rect').hover();
+    await expect(flow.locator('.sk-tip')).toBeVisible();
+    await expect(flow.locator('.sk-tip')).toContainText('of what comes in');
+    await flow.locator('svg.sankey [data-node="spending"] rect').click();
+    await expect(flow.locator('svg.sankey')).toHaveClass(/sk-focus/);
+    await expect(flow.locator('.flow-detail')).toContainText('Goes to');
+    await expect(flow.locator('.flow-detail')).toContainText('Comes from');
+    await flow.locator('.flow-detail button', { hasText: 'Clear' }).click();
+    await expect(flow.locator('svg.sankey')).not.toHaveClass(/sk-focus/);
+    // Expand: the same diagram, larger, in a window with the detail alongside.
+    await page.click('#flowExpand');
+    await expect(page.locator('#flowDlg')).toBeVisible();
+    await page.locator('#flowDlg svg.sankey [data-node="takehome"] rect').click();
+    await expect(page.locator('#flowDlg .flow-detail')).toContainText('Take-home');
+    await page.click('#fdClose');
+    await expect(page.locator('#flowDlg')).toBeHidden();
+    // Money in and out over the years moved to Goals → Cash flow & tax; what to do is on Next steps.
+    await expect(page.locator('#view-present #ovInOut')).toHaveCount(0);
+    await expect(page.locator('#view-home #ovInOut')).toHaveCount(0);
+    await expect(page.locator('#view-finances .money-page[data-page="cashflow"] #ovInOut')).toHaveCount(1);
+    await tab(page, 'advice');
+    await expect(page.locator('#view-advice #ovTodo')).toContainText('a month into ISAs');
+  });
+
   test('home shows the portfolio today, the goals and a chart', async ({ page }) => {
     // The example's figures are as at the last 1 September: Home estimates each balance since.
+    await tab(page, 'present');   // the portfolio is on Present
     await expect(page.locator('#homePortfolio .pf-row.head')).toContainText('1 Sep');
     // Four groups, folded at first; opened they show every account.
     await expect(page.locator('#homePortfolio .pf-row.access')).toHaveCount(4);
@@ -20,7 +71,7 @@ test.describe('Horizon app', () => {
     await openGroups(page);
     await expect(page.locator('#homePortfolio [data-account]')).toHaveCount(9);
     await expect(page.locator('#homePortfolio .pf-row.single')).toHaveCount(5);   // types with one account are one row
-    await expect(page.locator('#homePortfolio .pf-row.group')).toHaveCount(7);
+    await expect(page.locator('#homePortfolio .pf-row.group')).toHaveCount(6);   // a section with one kind of account shows its accounts without a second row
     await openGroups(page);
     await expect(page.locator('#homePortfolio .pf-row.single', { hasText: 'Property' })).toContainText('£320,000');
     await expect(page.locator('#homePortfolio .pf-row.head')).toContainText('Today (estimated)');
@@ -63,13 +114,16 @@ test.describe('Horizon app', () => {
     await expect(page.locator('#homePortfolio .pf-row.access.locked')).toContainText('Pensions from 57');
     await expect(page.locator('#homePortfolio .pf-row.access.property')).toContainText('selling');
     await expect(page.locator('#homePortfolio')).toContainText('from your figures as at');
+    await tab(page, 'home');
     await expect(page.locator('#ovGoalStrip .goal-tile:not(.add)')).toHaveCount(3);
-    await expect(page.locator('#ovGoalStrip .goal-tile').first()).toContainText('%');
+    await expect(page.locator('#ovGoalStrip .goal-tile').first()).toContainText('in 100 futures');
     // Each goal says what to do this year; there is no separate "This year" card.
     await expect(page.locator('#homeYear')).toHaveCount(0);
     await expect(page.locator('#ovGoalStrip .goal-tile', { hasText: '£1M by' }).locator('.gt-action')).toContainText('Invest £1,034 a month');
     await expect(page.locator('#ovGoalStrip .goal-tile', { hasText: 'Mortgage-free' }).locator('.gt-action')).toContainText('Mortgage payments');
+    await tab(page, 'advice');
     await expect(page.locator('#ovInsights .sg-card').first()).toBeVisible();
+    await tab(page, 'home');
     const box = await page.locator('#ovChart canvas').boundingBox();
     expect(box && box.width).toBeGreaterThan(500);
   });
@@ -83,6 +137,7 @@ test.describe('Horizon app', () => {
       window.__horizon.refresh();
       return iso;
     });
+    await tab(page, 'present');   // the portfolio is on Present
     await expect(page.locator('#homePortfolio .pf-row.head')).toContainText('Today (estimated)');
     const nw = await page.evaluate(() => window.__horizon.model.est.netWorth);
     expect(nw).toBeGreaterThan(275000);
@@ -90,7 +145,7 @@ test.describe('Horizon app', () => {
     // Update one balance from a banking app.
     await tab(page, 'scenarios');
     await page.click('#dupScenario');
-    await tab(page, 'home');
+    await tab(page, 'present');
     await expect(page.locator('#homePortfolio #updateBtn, #homePortfolio button:has-text("Edit accounts")')).toHaveCount(0);   // those live in Finances now
     await go(page, 'finances/portfolio');
     await page.click('#updateBtn');
@@ -101,7 +156,7 @@ test.describe('Horizon app', () => {
     await expect(page.locator('#udBody .rv-row').nth(1).locator('.rv-diff')).toContainText('vs estimate');
     await page.click('#udSave');
     await expect(page.locator('#updateDlg')).toBeHidden();
-    await tab(page, 'home');
+    await tab(page, 'present');
     // Accounts are folded under their type; the header says one was updated.
     await openGroups(page);
     await expect(page.locator('#homePortfolio .pf-row.acct').first()).toBeHidden();
@@ -133,6 +188,7 @@ test.describe('Horizon app', () => {
     await page.click('#notifyBtn');
     await expect(page.locator('#notifyPop [data-notify="update"], #notifyPop [data-notify="review"]').first()).toBeVisible();
     await expect(page.locator('#notifyPop [data-notify="save"]')).toHaveCount(0);   // saving lives in the Data menu only
+    await tab(page, 'present');   // the portfolio is on Present
     await expect(page.locator('#homePortfolio')).toContainText('Estimated net worth today');
     await expect(page.locator('#homePortfolio .delta')).toContainText('since your last update');
   });
@@ -227,9 +283,36 @@ test.describe('Horizon app', () => {
   });
 
   test('the date your figures are as at can be changed on Your figures', async ({ page }) => {
-    // The tab is named for what it is for, and Home leads with what you own, then the answers.
-    await expect(page.locator('.tab-list button[data-tab^="finances/"]')).toHaveText('Your figures');
-    expect(await page.evaluate(() => [...document.querySelectorAll('#view-home > section')].slice(0, 2).map(e => e.id))).toEqual(['homePortfolio', 'homeShort']);
+    // No separate figures tab: each page of figures sits in its section (Present or Goals), and Scenarios in Next steps.
+    await expect(page.locator('.tab-list button[data-tab^="finances/"]')).toHaveCount(0);
+    await expect(page.locator('.tab-list button[data-tab="scenarios"]')).toHaveCount(0);
+    // The figures behind a card are behind its pencil; a page of figures has a way back.
+    await tab(page, 'present');
+    await page.click('#presentFlow .pen-menu summary');
+    await page.click('#presentFlow [data-pen="finances/spending"]');
+    await expect(page.locator('.tab-list button[data-tab="present"]')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('#view-finances .money-page[data-page="spending"]')).toBeVisible();
+    await expect(page.locator('#backLink')).toHaveText('← Back to Present');
+    await page.click('#backLink');
+    await expect(page.locator('#presentFlow')).toBeVisible();
+    await tab(page, 'present');
+    await expect(page.locator('#backLink')).toBeHidden();
+    await page.click('#homePortfolio .pen-menu summary');
+    await page.click('#homePortfolio [data-pen="finances/portfolio"]');
+    await expect(page.locator('.tab-list button[data-tab="present"]')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('#backLink')).toHaveText('← Back to Present');
+    await go(page, 'finances/assumptions');
+    await expect(page.locator('.tab-list button[data-tab="home"]')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('#backLink')).toHaveText('← Back to Goals');
+    // Scenarios is in Next steps.
+    await tab(page, 'advice');
+    await page.click('#adviceScenOpen');
+    expect(await page.evaluate(() => location.hash)).toBe('#scenarios');
+    await expect(page.locator('.tab-list button[data-tab="advice"]')).toHaveAttribute('aria-selected', 'true');
+    await go(page, 'home');
+    // Present: the money now, then what you have. Goals: the goals first.
+    expect(await page.evaluate(() => [...document.querySelectorAll('#view-present > section')].map(e => e.id))).toEqual(['presentFlow', 'homePortfolio']);
+    expect(await page.evaluate(() => [...document.querySelectorAll('#view-home > section')].slice(0, 2).map(e => e.id))).toEqual(['ovGoalsCard', 'homeShort']);
     await go(page, 'finances/portfolio');
     const input = page.locator('#asOfBar input[type="date"]');
     const year = await page.evaluate(() => window.__horizon.ws.scenarios[0].plan.startYear);
@@ -406,15 +489,13 @@ test.describe('Horizon app', () => {
     expect(names.filter(n => n === 'Groceries')).toHaveLength(1);
   });
 
-  test('each goal has its own tab, with its own page', async ({ page }) => {
-    const tabs = page.locator('.tab-list .goal-tab');
-    await expect(tabs).toHaveCount(3);
-    await expect(tabs.nth(1)).toHaveText('Mortgage-free');
-    await expect(tabs.nth(2)).toHaveText('Retirement');
-    await tabs.first().click();
+  test('each goal has its own page, opened from its card on Goals', async ({ page }) => {
+    // No goal pills in the header: the goal cards on Goals lead to each goal's page.
+    await expect(page.locator('.tab-list .goal-tab')).toHaveCount(0);
+    await openGoal(page, '£1M by');
     await expect(page.locator('#goalPage')).toBeVisible();
     await expect(page.locator('#view-home')).toBeHidden();
-    await expect(tabs.first()).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('.tab-list button[data-tab="home"]')).toHaveAttribute('aria-selected', 'true');
     expect(await page.evaluate(() => location.hash)).toMatch(/^#goal\//);
     await expect(page.locator('#goalPage .goal-hero')).toContainText('£1M by');
     await expect(page.locator('#goalPage canvas').first()).toBeVisible();
@@ -471,7 +552,6 @@ test.describe('Horizon app', () => {
     await expect(page.locator('#goalPage .goal-hero')).toContainText('£750K by 2034');
     await tab(page, 'home');
     await expect(page.locator('#ovGoalStrip .goal-tile:not(.add)')).toHaveCount(4);
-    await expect(page.locator('.tab-list .goal-tab')).toHaveCount(4);
     expect(await page.evaluate(() => window.__horizon.ws.scenarios[0].plan.strategy.spendNowPct)).toBe(85);
   });
 
@@ -915,8 +995,30 @@ test.describe('Horizon app', () => {
     await expect(page.locator('#goalPage')).toContainText('Needed');
   });
 
+  test('Next steps: the plan’s steps are a checklist, and a tick is kept', async ({ page }) => {
+    await tab(page, 'advice');
+    const todo = page.locator('#ovTodo');
+    await expect(todo.locator('h3').first()).toHaveText('Checklist');
+    const isa = todo.locator('.todo-item', { hasText: 'a month into ISAs' }).first();
+    await isa.locator('input.todo-check').check();
+    await expect(todo.locator('.todo-item.done', { hasText: 'a month into ISAs' })).toHaveCount(1);
+    await expect(todo).toContainText(/1 of \d+ ticked/);
+    await page.reload();
+    await page.waitForFunction(() => window.__horizon && window.__horizon.model);
+    await tab(page, 'advice');
+    await expect(page.locator('#ovTodo .todo-item.done', { hasText: 'a month into ISAs' })).toHaveCount(1);
+    await page.locator('#ovTodo .todo-item.done input.todo-check').first().click();
+    await expect(page.locator('#ovTodo .todo-item.done')).toHaveCount(0);
+    // Goals: the goals first, each a chance out of 100 futures with a bar.
+    await tab(page, 'home');
+    await expect(page.locator('#view-home > section').first()).toHaveId('ovGoalsCard');
+    await expect(page.locator('#ovGoalStrip .goal-tile .gc-num').first()).toHaveText(/^\d{1,3}$/);
+    await expect(page.locator('#ovGoalStrip .goal-tile .gc-meter').first()).toBeVisible();
+  });
+
   test('plan check items can be marked as sorted and shown again', async ({ page }) => {
-    // One card at a time in a carousel; hiding one moves it out, and it can be shown again.
+    // Side by side, the first four showing; hiding one moves it out, and it can be shown again.
+    await tab(page, 'advice');
     const cards = page.locator('#ovInsights .sg-card');
     const n = await cards.count();
     expect(n).toBeGreaterThan(3);
@@ -924,13 +1026,10 @@ test.describe('Horizon app', () => {
     const title = await check.locator('h3').innerText();
     await check.locator('button:has-text("Already sorted")').click();
     await expect(page.locator('#ovInsights .sg-card')).toHaveCount(n - 1);
-    await expect(page.locator('#ovInsights .car-track')).not.toContainText(title);
-    // Arrows step through the cards.
-    const next = page.locator('#ovInsights .car-btn[aria-label="Next suggestion"]');
-    await next.click();
-    await expect.poll(() => page.locator('#ovInsights .car-track').evaluate(t => t.scrollLeft)).toBeGreaterThan(0);
+    await expect(page.locator('#ovInsights .sg-grid').first()).not.toContainText(title);
+    await expect(page.locator('#ovInsights .sg-grid').first().locator('.sg-card')).toHaveCount(4);
     await page.click('#ovInsights button:has-text("hidden")');
-    await expect(page.locator('#ovInsights .car-track')).toContainText(title);
+    await expect(page.locator('#ovInsights .sg-grid').first()).toContainText(title);
     expect(await page.evaluate(() => window.__horizon.ws.dismissed)).toEqual([]);
   });
 
@@ -1052,13 +1151,15 @@ test.describe('Horizon app', () => {
   });
 
   test('home: what to put away each month, and the guides', async ({ page }) => {
-    // What is left to save, and where it goes, sits with money in and out.
+    // What is left to save, and where it goes, sits with money in and out (Goals → Cash flow & tax).
+    await go(page, 'finances/cashflow');
     await expect(page.locator('#ovInOut .io-fig.left .io-goes')).toContainText('ISAs');
     await expect(page.locator('#ovInOut .io-fig.pen')).toContainText('Into pensions');
     await expect(page.locator('#ovMonthly')).toHaveCount(0);
     // The example's mortgage ends after both retire, so there is no "from then" line.
     await expect(page.locator('#ovInOut')).not.toContainText('mortgage paid off: about');
     // Guides not done yet are suggestions too; every guide is under "All guides".
+    await tab(page, 'advice');
     await expect(page.locator('#ovInsights [data-insight="guide-protection"]')).toContainText('Open this guide');
     // Future costs is suggested once (by the plan check), not again as a guide.
     await expect(page.locator('#ovInsights .sg-card', { hasText: 'costs that come later' })).toHaveCount(1);
@@ -1120,7 +1221,7 @@ test.describe('Horizon app', () => {
     await go(page, 'finances/portfolio');
     await expect(page.locator('#sum-accounts')).toContainText('Net worth');
     // Home: money in and out, with future costs.
-    await tab(page, 'home');
+    await go(page, 'finances/cashflow');
     await expect(page.locator('#ovInOut .io-sum')).toContainText('Coming in');
     await expect(page.locator('#ovInOut .io-sum')).toContainText('Left to save');
     await expect(page.locator('#ovInOutLegend')).toContainText('One-off costs');
@@ -1227,6 +1328,9 @@ test.describe('Horizon app', () => {
 
   test('scenarios: compare two choices, reached from a suggestion on Home', async ({ page }) => {
     // The Lifetime ISA suggestion leads to the salary sacrifice comparison.
+    await tab(page, 'advice');
+    const moreSg = page.locator('#ovInsights summary', { hasText: / more$/ });
+    if (await moreSg.count()) await moreSg.click();
     await page.locator('#ovInsights [data-insight="lisa"] button:has-text("Compare the options")').click();
     await expect(page.locator('#view-scenarios')).toBeVisible();
     await expect(page.locator('#cmpGrid [data-compare="sacrifice-lisa"]')).toHaveAttribute('aria-pressed', 'true');
@@ -1254,6 +1358,7 @@ test.describe('Horizon app', () => {
     await expect(page.locator('#view-scenarios')).not.toContainText('null');
   });
   test('what you leave behind: estate, inheritance tax, and ideas to try as scenarios', async ({ page }) => {
+    await tab(page, 'advice');
     await page.click('#ovInsights summary:has-text("All guides")');
     await page.click('#ovGuides [data-guide="estate"]');
     await expect(page.locator('#gdTitle')).toHaveText('What the plan leaves');
@@ -1296,6 +1401,7 @@ test.describe('Horizon app', () => {
 
   test('"i" explanations and suggestion markers', async ({ page }) => {
     // An "i" beside a heading explains it; Escape closes it.
+    await tab(page, 'present');   // the portfolio is on Present
     const info = page.locator('#homePortfolio .info-btn[aria-label="About: Available or locked away"]').first();
     await info.click();
     await expect(page.locator('#infoPop')).toBeVisible();
@@ -1321,6 +1427,7 @@ test.describe('Horizon app', () => {
   });
 
   test('home: what to do, and when', async ({ page }) => {
+    await tab(page, 'advice');
     const todo = page.locator('#ovTodo');
     await expect(page.locator('#ovDo h2')).toContainText('What to do, and when');
     // Now: this month's ISA amounts, split between the ISAs.
@@ -1343,6 +1450,7 @@ test.describe('Horizon app', () => {
 
   test('questions about your plan: asked one at a time, applied to the plan', async ({ page }) => {
     // Suggested on Home while unanswered.
+    await tab(page, 'advice');
     const card = page.locator('#ovInsights [data-insight="guide-questions"]');
     await expect(card).toContainText('questions about your plan');
     await card.locator('button:has-text("Answer them")').click();
@@ -1378,6 +1486,7 @@ test.describe('Horizon app', () => {
       window.__horizon.refresh();
       return { ee: it.employeePension, er: it.employerPension };
     });
+    await tab(page, 'advice');
     await page.locator('#ovInsights [data-insight="guide-questions"] button:has-text("Answer them")').click();
     // The answer that no longer fits is asked again; the amounts the plan holds are kept.
     await expect(page.locator('#gdTitle')).toHaveText('How does Alex pay into the workplace pension?');
@@ -1389,7 +1498,30 @@ test.describe('Horizon app', () => {
     expect([it.employeePension, it.employerPension]).toEqual([pay.ee, pay.er]);
   });
 
+  test('a defined benefit pension shows under Locked away as an income, not counted in net worth', async ({ page }) => {
+    const before = await page.evaluate(() => window.__horizon.model.proj.rows[0].netWorth);
+    await page.evaluate(() => {
+      const p = window.__horizon.ws.scenarios.find(s => s.id === window.__horizon.ws.activeId).plan;
+      p.income.push({ id: 'uss', name: 'USS pension', kind: 'dbpension', owner: 'p2', tax: 'uk', amount: 6000, freq: 'year', inflationLinked: true, dbScheme: 'uss', dbAccrual: 600, lumpMultiple: 3, startRef: 'age', startAge: 67, endRef: 'end' });
+      window.__horizon.refresh();
+    });
+    await tab(page, 'present');
+    await page.click('#homePortfolio [data-access="locked"]');
+    const row = page.locator('#homePortfolio .pf-row.db');
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText('Sam’s USS pension');
+    await expect(row.locator('.pf-was')).toContainText('£6,000 a year');
+    await expect(row.locator('.pf-was')).toContainText('£18,000 lump sum');
+    await expect(row).toContainText('not counted in net worth');
+    // Years ahead: more built up, in that year's pounds.
+    await page.click('#homePortfolio [data-ahead="10"]');
+    const later = +(await page.locator('#homePortfolio .pf-row.db .pf-now strong').innerText()).replace(/[^0-9]/g, '');
+    expect(later).toBeGreaterThan(6000 + 600 * 9);
+    expect(await page.evaluate(() => window.__horizon.model.proj.rows[0].netWorth)).toBeCloseTo(before, -2);
+  });
+
   test('home portfolio: today or years ahead', async ({ page }) => {
+    await tab(page, 'present');   // the portfolio is on Present
     const box = page.locator('#homePortfolio');
     const today = await box.locator('.hero-value').innerText();
     await box.locator('[data-ahead="10"]').click();
@@ -1422,7 +1554,7 @@ test.describe('Horizon app', () => {
     await ed.locator('button:has-text("+ Yearly budget")').click();
     await expect(page.locator('#reservesEdit .reserve-item')).toHaveCount(2);
     await page.locator('#reservesEdit .reserve-item').nth(1).locator('select[aria-label="For"]').selectOption('e-trips');
-    await tab(page, 'home');
+    await tab(page, 'present');
     const box = page.locator('#homePortfolio');
     await expect(box.locator('#pfReserves .pf-res-row')).toHaveCount(2);
     await expect(box.locator('#pfReserves')).toContainText('available until spent');
@@ -1430,6 +1562,7 @@ test.describe('Horizon app', () => {
     await box.locator('.pf-row.access.now .pf-class-btn').click();
     await expect(box.locator('.pf-res-tag').first()).toContainText('Emergency fund');
     await expect(box.locator('.pf-res-tag').first()).toContainText('free');
+    await tab(page, 'advice');
     await expect(page.locator('#ovTodo')).toContainText('what is left of the trips budget');
     // The review asks how it went, and keeps what is left of the budget.
     await go(page, 'finances/history');
@@ -1536,7 +1669,7 @@ test.describe('Horizon app', () => {
     await download.saveAs(file);
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
     expect(data.scenarios).toHaveLength(2);
-    expect(Object.keys(data.settings).sort()).toEqual(['confidence', 'inOutReal', 'inOutView', 'lastSaved', 'realDollars', 'runs', 'seed', 'showTo', 'theme']);
+    expect(Object.keys(data.settings).sort()).toEqual(['confidence', 'flowTable', 'flowView', 'inOutReal', 'inOutView', 'lastSaved', 'realDollars', 'runs', 'seed', 'showTo', 'theme', 'todoDone']);
     expect(data.settings.lastSaved).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     await expect(page.locator('#savedNote')).toContainText('Last saved to a file');
     await expect(page.locator('#view-home')).not.toContainText('Saved to a file');
@@ -1706,6 +1839,7 @@ test.describe('getting started', () => {
     await page.locator('#setupPanel button[aria-label^="Close the guide"]').click();
     await expect(panel).toBeHidden();
     await go(page, 'home');
+    await tab(page, 'advice');
     await expect(page.locator('#ovNeeds [data-notify="setup"]')).toContainText('step 6 of');
     await page.locator('#ovNeeds [data-notify="setup"] button', { hasText: 'Carry on' }).click();
     await expect(panel.locator('#setupTitle')).toHaveText('ISAs and investments');
@@ -1788,7 +1922,7 @@ test.describe('getting started', () => {
     expect(at(2031).property).toBeGreaterThan(200000);
     expect(at(2031).debt).toBeGreaterThan(150000);
     expect(at(2027).loan).toBeGreaterThan(300);
-    await go(page, 'home');
+    await go(page, 'present');
     await openGroups(page);
     await expect(page.locator('#homePortfolio [data-account]')).toContainText('buying in 2030: not counted yet');
     expect(problems).toEqual([]);
@@ -1867,6 +2001,7 @@ test.describe('fixes from the pretend-user tests', () => {
       p.reserves = [{ id: 'ef', kind: 'emergency', name: 'Emergency fund', accountId: bank.id, amount: bank.balance + 5000 }];
       window.__horizon.refresh();
     });
+    await tab(page, 'present');   // the portfolio is on Present
     await expect(page.locator('#pfReserves .pf-res-head')).toContainText('still to put aside');
     expect(problems).toEqual([]);
   });
@@ -1886,7 +2021,7 @@ test.describe('fixes from the pretend-user tests', () => {
   });
 
   test('the split is another way to split the same money, with your emergency fund and pay line', async ({ page }) => {
-    const { problems } = await openApp(page);
+    const { problems } = await openApp(page, 'finances/cashflow');
     const split = page.locator('#ioSplit');
     await expect(split.locator('.io-split-head')).toContainText('Another way to split it');
     await expect(split.locator('.io-split-head')).toContainText(/Your plan puts the £[\d,]+ a month left over into/);
@@ -1920,6 +2055,7 @@ test.describe('fixes from the pretend-user tests', () => {
       p.accounts = p.accounts.filter(a => !(a.type === 'isa' && a.owner === 'p2'));
       window.__horizon.refresh();
     });
+    await tab(page, 'present');   // the portfolio is on Present
     await page.click('#homePortfolio [data-ahead="5"]');
     await page.click('#homePortfolio [data-access="now"] .pf-class-btn');
     await page.click('#homePortfolio [data-type="isa"] .pf-toggle');
@@ -2146,6 +2282,7 @@ test.describe('round 2 fixes', () => {
     const { problems } = await openApp(page);
     // Voluntary NI after stopping work is a step, with how to pay it.
     await page.evaluate(() => { const H = window.__horizon, x = H.ws.scenarios[0].plan.household.people[0]; x.niYears = 9; x.niVoluntary = true; H.refresh(); });
+    await tab(page, 'advice');
     await page.locator('#ovTodo summary', { hasText: 'Later on' }).click();
     await expect(page.locator('#ovTodo')).toContainText(/Alex: pay voluntary NI for \d+ years/);
     await expect(page.locator('#ovTodo')).toContainText('Pay voluntary Class 3 National Insurance');
@@ -2160,7 +2297,7 @@ test.describe('round 2 fixes', () => {
     expect(problems).toEqual([]);
   });
 
-  test('a goal that leaves out pensions says what it counts, next to what Home shows', async ({ page }) => {
+  test('a goal that leaves out pensions says what it counts, next to what the portfolio shows', async ({ page }) => {
     const { problems } = await openApp(page);
     await page.evaluate(() => {
       const H = window.__horizon, p = H.ws.scenarios[0].plan;
@@ -2168,7 +2305,7 @@ test.describe('round 2 fixes', () => {
       H.refresh();
     });
     await go(page, 'goal/nwx');
-    await expect(page.locator('main')).toContainText(/net worth excluding pensions is about £[\d,]+ in \d{4}, against £500,000; with pensions it is £[\d,]+, the figure Home shows/);
+    await expect(page.locator('main')).toContainText(/net worth excluding pensions is about £[\d,]+ in \d{4}, against £500,000; with pensions it is £[\d,]+, the net worth your portfolio shows/);
     expect(problems).toEqual([]);
   });
 });
@@ -2262,11 +2399,13 @@ test.describe('review of 13 November', () => {
     await page.reload();
     await page.waitForFunction(() => window.__horizon && window.__horizon.model);
     // Pensions can be drawn, so they are not "locked away".
+    await tab(page, 'present');   // the portfolio is on Present
     await expect(page.locator('#homePortfolio')).not.toContainText('Locked away');
     await expect(page.locator('#homePortfolio')).toContainText('Can be drawn now');
     await expect(page.locator('#view-home')).not.toContainText('Can you retire earlier?');
     await expect(page.locator('#view-home')).not.toContainText('What will retirement cost?');
     // The steps say what to take from savings now, though nobody is about to retire.
+    await tab(page, 'advice');
     await expect(page.locator('#ovTodo')).toContainText(/Take about .* a month from (savings|pensions)|Savings no longer needed/);
     // The retirement goal: no "what retiring then means", the pension is being paid.
     await openGoal(page, 'money lasts to');
@@ -2312,7 +2451,7 @@ test.describe('review of 13 November', () => {
     expect(asked).toBe(true);
     await page.reload();
     await page.waitForFunction(() => window.__horizon && window.__horizon.model);
-    await page.evaluate(() => window.__horizon.navigate('home'));
+    await page.evaluate(() => window.__horizon.navigate('advice'));
     await page.locator('[data-insight="guide-questions"] button.primary').click();
     for (let k = 0; k < 25; k++) {
       await expect(page.locator('#gdTitle')).not.toContainText('above £100,000');
@@ -2348,9 +2487,12 @@ test.describe('round 3 user tests', () => {
     expect(await page.evaluate(() => window.__horizon.ws.scenarios[0].plan.strategy.cashReserve)).toBe(2900);
     await go(page, 'home');
     const home = page.locator('#view-home');
-    await expect(home).toContainText('Is your spending list complete?');
     await expect(home).not.toContainText(/You is|You’s|You retires|You has/);
+    await go(page, 'advice');
+    await expect(page.locator('#view-advice')).toContainText('Is your spending list complete?');
+    await expect(page.locator('#view-advice')).not.toContainText(/You is|You’s|You retires|You has/);
     // Home's step and the goal's "this year" say the same thing.
+    await tab(page, 'advice');
     await expect(page.locator('#ovTodo')).toContainText(/into savings|into ISAs/);
     await openGoal(page, 'Retire at 63');
     const goal = page.locator('#view-goal');
@@ -2461,10 +2603,10 @@ test.describe('quick start', () => {
     // The plan: theirs, not the example; the answer in words comes first.
     await expect(page.locator('#exampleBanner')).toBeHidden();
     const short = page.locator('#homeShort');
-    await expect(short).toContainText('In short');
-    await expect(short).toContainText(/Retire at \d+\?/);
-    await expect(short).toContainText('of 100 futures tried');
-    await expect(short).toContainText('This month');
+    await expect(page.locator('#view-home > section').first()).toHaveId('ovGoalsCard');
+    await expect(page.locator('#ovGoalStrip')).toContainText(/Retire at \d+\?/);
+    await expect(page.locator('#ovGoalStrip')).toContainText('in 100 futures');
+    await expect(short).toContainText('Your plan, year by year');
     const plan = await page.evaluate(() => window.__horizon.ws.scenarios[0].plan);
     expect(plan.household.people.map(x => x.age)).toEqual([27]);
     expect(plan.events.map(e => [e.name, e.kind, e.amount, e.year])).toEqual([['A new car', 'expense', 6000, 2029], ['Money coming in', 'income', 15000, 2031]]);
@@ -2533,6 +2675,7 @@ test.describe('the dossier', () => {
       window.__horizon.ws.scenarios[0].plan = QS.build(a, {});
       window.__horizon.refresh();
     });
+    await tab(page, 'advice');
     const step = page.locator('#ovTodo li', { hasText: 'coming in: save it, or pay off the mortgage?' });
     await expect(step).toContainText('the lump sum from Pat’s pension with a set amount');
     await expect(step).toContainText(/Paying what is left on the mortgage \(about £[\d,]+\) with it instead: everything paid off by \d{4} instead of \d{4}, £[\d,]+ less interest over the plan/);
@@ -2559,6 +2702,7 @@ test.describe('the dossier', () => {
       window.__horizon.ws.scenarios[0].plan = QS.build(a, {});
       window.__horizon.refresh();
     });
+    await tab(page, 'advice');
     const step = page.locator('#ovTodo li', { hasText: 'Kenny: start taking money from the pension' });
     await expect(step).toContainText(/The plan takes about £[\d,]+ a month from Kenny’s pension/);
     await expect(step).toContainText(/Waiting instead, with savings paying the way meanwhile \(today’s money\): from \d+ \(\d{4}\)/);
@@ -2577,6 +2721,7 @@ test.describe('the dossier', () => {
       window.__horizon.ws.scenarios[0].plan = QS.build(a, {});
       window.__horizon.refresh();
     });
+    await tab(page, 'advice');
     const todo = page.locator('#ovTodo');
     await expect(todo.locator('li', { hasText: /Spending is about £[\d,]+ a month more than comes in/ })).toHaveCount(1);
     await expect(todo.locator('li', { hasText: 'Pay off Credit card from savings' })).toContainText('The £3,500 in savings would clear it');
@@ -2688,12 +2833,14 @@ test.describe('the dossier', () => {
   test('what to do now, before the tax year ends and next year; and what would get a missed goal there', async ({ page }) => {
     const { problems } = await openApp(page);
     // Home's steps have a group for this tax year and say what to set up next year.
+    await tab(page, 'advice');
     const todo = page.locator('#ovTodo');
     await expect(todo.locator('.todo-item[data-when="This tax year"]').first()).toContainText(/By (31 January|5 April) \d{4}/);
     await expect(todo.locator('.todo-item[data-when="2027"]').filter({ hasText: 'Set the monthly amounts for the year' })).toContainText(/£[\d,]+ a month into ISAs \(£[\d,]+ last year\)/);
     await expect(todo.locator('.todo-item[data-when="2027"]').filter({ hasText: 'start looking at new deals' })).toContainText('The fixed rate ends in 2028');
     // Goals on track have nothing to add.
-    await expect(page.locator('#homeShort .short-goal', { hasText: 'retires at 55' }).locator('.ways')).toHaveCount(0);
+    await tab(page, 'home');
+    await expect(page.locator('#ovGoalStrip .goal-tile', { hasText: 'retires at 55' }).locator('.ways')).toHaveCount(0);
     // Make the example miss: stop work six years sooner.
     await page.evaluate(() => {
       const H = window.__horizon, pl = H.ws.scenarios.find(s => s.id === H.ws.activeId).plan;
@@ -2701,7 +2848,7 @@ test.describe('the dossier', () => {
       for (const g of pl.goals) if (g.type === 'retire') g.age -= 6;
       H.refresh();
     });
-    const ways = page.locator('#homeShort .short-goal', { hasText: 'retires at 49' }).locator('.ways');
+    const ways = page.locator('#ovGoalStrip .goal-tile', { hasText: 'retires at 49' }).locator('.ways');
     await expect(ways).toContainText('What would get you there', { timeout: 20000 });
     await expect(ways).toContainText(/Spend about £[\d,]+ a month less from now until work stops/);
     await expect(ways).toContainText(/Stop work \d+ years? later/);
@@ -2885,8 +3032,9 @@ test.describe('the guide beside the page', () => {
     await fill('Home price today', 130000);
     await next();
     await expect(page.locator('#quickDlg')).toBeHidden();
-    // Buying a home is a goal with its own tab: the deposit, by the year of the purchase.
-    await expect(page.locator('.tab-list')).toContainText('Deposit for the home');
+    // Buying a home is a goal with its own card on Goals: the deposit, by the year of the purchase.
+    await tab(page, 'home');
+    await expect(page.locator('#ovGoalStrip')).toContainText('Deposit for the home');
     const plan = await page.evaluate(() => window.__horizon.ws.scenarios[0].plan);
     expect(plan.goals.filter(g => g.name === 'Deposit for the home').map(g => [g.type, g.amount, g.measure])).toEqual([['netWorth', 13000, 'savings']]);
     expect(plan.income.find(i => i.kind === 'dbpension').amount).toBe(3200);
@@ -3007,6 +3155,7 @@ test.describe('the guide beside the page', () => {
     const lisa = plan.accounts.find(a => a.type === 'lisa');
     expect([lisa.name, lisa.owner, lisa.balance, lisa.contribution]).toEqual(['Cal’s Lifetime ISA', 'p1', 9000, 2400]);
     // The fix ending is on the five-year sheet's dates.
+    await tab(page, 'advice');
     await expect(page.locator('#ovTodo')).toContainText(/fixed rate ends|new deals/);
     // Nothing goes into Cal's pension: a step says what paying in would cost and build.
     const step = page.locator('#ovTodo li', { hasText: 'Cal: decide how much to pay into a pension' });

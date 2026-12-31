@@ -204,7 +204,7 @@
       dismissed: [],
       guides: {},
       // Actual pounds of each year by default (as in a spreadsheet: spending visibly rises with prices).
-      settings: { realDollars: false, runs: 1000, seed: 42, theme: 'light', confidence: 90, lastSaved: null, showTo: 0, inOutReal: false, inOutView: 'spend' },
+      settings: { realDollars: false, runs: 1000, seed: 42, theme: 'light', confidence: 90, lastSaved: null, showTo: 0, inOutReal: false, inOutView: 'spend', flowView: 'month', flowTable: false, todoDone: {} },
     };
   }
 
@@ -378,6 +378,8 @@
         // on what it was bought for (0 = not known: no tax is worked out).
         ...(type === 'property' ? { letOut: !!a.letOut, boughtFor: Math.max(0, num(a.boughtFor, 0)) } : {}),
         fixedUntil: Math.round(num(a.fixedUntil, 0)),
+        // The month the fix ends, when known (1 = January; 0 = only the year).
+        fixedMonth: Math.min(12, Math.max(0, Math.round(num(a.fixedMonth, 0)))),
         // Years left on a loan, from the statement: only to check the payment against (0 = not given).
         ...(type === 'debt' ? { termYears: Math.max(0, Math.min(40, Math.round(num(a.termYears, 0)))) } : {}),
         // When a fixed rate ends: the new rate (null = same as now) and whether the monthly
@@ -668,6 +670,10 @@
         showTo: st.showTo === 0 ? 0 : Math.min(120, Math.max(50, Math.round(num(st.showTo, ds.showTo)))),
         inOutReal: !!st.inOutReal,   // Home "Money in and out": today's money (true) or actual pounds (false)
         inOutView: oneOf(st.inOutView, ['spend', 'all'], 'spend'),   // Money in and out: spending, or where it all goes
+        flowView: oneOf(st.flowView, ['month', 'year'], 'month'),   // Present: the flow a month or a year
+        flowTable: st.flowTable === true,   // Present: the flow as a table
+        // Next steps: checklist steps ticked, by "when|title", with the date ticked.
+        todoDone: Object.fromEntries(Object.entries(st.todoDone && typeof st.todoDone === 'object' ? st.todoDone : {}).filter(([k, v]) => typeof k === 'string' && isDate(v)).slice(0, 500)),
       },
     };
   }
@@ -1482,8 +1488,11 @@
       else if (x.type === 'debt') {
         debts.push({
           id: x.id, bal: x.balance, rate: x.rate / 100, pay: x.payment * 12,
-          // A fix "until 2027" runs through 2027; the new rate applies from the next year.
-          varFrom: x.fixedUntil ? x.fixedUntil - plan.startYear + 1 : Infinity,
+          // A fix "until 2027" runs through 2027; the new rate applies from the next year. With a
+          // month, from the plan year nearest that month (plan years start at the figures date).
+          varFrom: !x.fixedUntil ? Infinity : x.fixedMonth > 0
+            ? Math.max(0, Math.round((x.fixedUntil * 12 + x.fixedMonth - (plan.startYear * 12 + planMonth(plan))) / 12))
+            : x.fixedUntil - plan.startYear + 1,
           after: x.rateAfterFix === null ? x.rate / 100 : x.rateAfterFix / 100,
           keepTerm: x.afterFix === 'term' || x.termAfterFix > 0,
           newTerm: x.fixedUntil && x.termAfterFix > 0 ? x.termAfterFix : 0,
@@ -2476,7 +2485,7 @@
           const gbp = v => `£${Math.round(v / f).toLocaleString('en-GB')}`;
           res.valueAt = goalValue(row, goal.measure) / f;
           const what = GOAL_MEASURES[goal.measure].toLowerCase();
-          const all = goal.measure !== 'all' ? `; ${goal.measure === 'noPension' ? 'with pensions' : 'all of net worth, with your home,'} it is ${gbp(goalValue(row, 'all'))}, the figure Home shows` : '';
+          const all = goal.measure !== 'all' ? `; ${goal.measure === 'noPension' ? 'with pensions' : 'all of net worth, with your home,'} it is ${gbp(goalValue(row, 'all'))}, the net worth your portfolio shows` : '';
           const when = res.expectedYear ? `Reached in ${res.expectedYear}.` : 'Not reached within the plan.';
           res.summary = `On average returns, ${what} is about ${gbp(goalValue(row, goal.measure))} in ${goal.year}, against ${gbp(goalTarget(goal, row.deflator))}${all}. ${when}`;
         }

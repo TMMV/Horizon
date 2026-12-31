@@ -12,14 +12,14 @@
         { key: 'council-tax', match: ['council'], label: 'Council tax', hint: 'In Scotland this includes water and sewerage', freq: 'month' },
         { key: 'energy', match: ['energy', 'gas', 'electric', 'luz'], label: 'Gas & electricity', freq: 'month' },
         { key: 'broadband', match: ['broadband', 'internet', 'tv licen', 'sky', 'virgin'], label: 'Broadband & TV', freq: 'month' },
-        { key: 'home-insurance', match: ['home insurance', 'contents', 'buildings', 'seguro casa'], label: 'Home & contents insurance', freq: 'month' },
+        { key: 'home-insurance', match: ['home insurance', 'contents', 'buildings'], label: 'Home & contents insurance', freq: 'month' },
         { key: 'maintenance', match: ['maintenance', 'repair', 'gardener', 'jardin', 'manutencao'], label: 'Maintenance & repairs', hint: 'Boiler service, decorating, gardener', freq: 'year' },
       ],
     },
     {
       id: 'food', title: 'Food & household', intro: 'What you spend on food and running the household.',
       questions: [
-        { key: 'groceries', match: ['grocer', 'supermarket', 'supermercado', 'food shop', 'tesco', 'aldi'], label: 'Supermarket shopping', freq: 'month' },
+        { key: 'groceries', match: ['grocer', 'supermarket', 'food shop', 'tesco', 'aldi'], label: 'Supermarket shopping', freq: 'month' },
         { key: 'meal-kits', match: ['hellofresh', 'gousto', 'takeaway', 'meal kit', 'deliveroo'], label: 'Meal kits & takeaways', freq: 'month' },
         { key: 'eating-out', match: ['eating out', 'restaurant', 'coffee'], label: 'Eating out & coffee', freq: 'month' },
         { key: 'household', match: ['cleaning', 'household'], label: 'Cleaning & household items', freq: 'month' },
@@ -47,8 +47,8 @@
     {
       id: 'personal', title: 'Personal & health', intro: 'Looking after yourselves.',
       questions: [
-        { key: 'life-insurance', match: ['life insurance', 'income protection', 'seguro vida'], label: 'Life & income protection insurance', freq: 'month' },
-        { key: 'mobile', match: ['mobile', 'phone', 'tlm'], label: 'Mobile phones', freq: 'month' },
+        { key: 'life-insurance', match: ['life insurance', 'income protection'], label: 'Life & income protection insurance', freq: 'month' },
+        { key: 'mobile', match: ['mobile', 'phone'], label: 'Mobile phones', freq: 'month' },
         { key: 'health', match: ['dentist', 'optician', 'prescription', 'health'], label: 'Dentist, optician & prescriptions', freq: 'year' },
         { key: 'gym', match: ['gym', 'sport'], label: 'Gym & sport', freq: 'month' },
         { key: 'clothing', match: ['cloth', 'shoes'], label: 'Clothes & shoes', freq: 'month' },
@@ -60,7 +60,7 @@
       questions: [
         { key: 'streaming', match: ['netflix', 'spotify', 'streaming', 'apple', 'disney', 'subscription'], label: 'Streaming, music & apps', freq: 'month' },
         { key: 'memberships', match: ['monzo', 'membership', 'bank fee'], label: 'Memberships & bank fees', freq: 'month' },
-        { key: 'charity', match: ['charity', 'caridade', 'donation'], label: 'Charity', freq: 'month' },
+        { key: 'charity', match: ['charity', 'donation'], label: 'Charity', freq: 'month' },
         { key: 'gifts', match: ['gift', 'christmas', 'birthday'], label: 'Birthdays, Christmas & gifts', freq: 'year' },
       ],
     },

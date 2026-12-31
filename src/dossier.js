@@ -250,7 +250,7 @@
       if (b0 <= 0.5 && b1 <= 0.5) return;
       debts.push(line(acc.name, -b1, b0 <= 0.5 ? 'Taken out this year' : b1 <= 0.5 ? `Paid off this year (owed ${gbp(b0)} at the start)` : `Down from ${gbp(b0)} at the start of the year`));
       if (b0 > 0.5 && b1 <= 0.5) changes.push(`${acc.name} is paid off this year: nothing is owed on it from ${r.year + 1}, and its payments are free for saving from then on.`);
-      if (acc.fixedUntil === r.year) changes.push(`The fixed rate on ${acc.name} ends this year${acc.rateAfterFix !== null && acc.rateAfterFix !== undefined ? `; the plan assumes ${acc.rateAfterFix}% afterwards` : ''}. Shop around for a new deal three to six months before.`);
+      if (acc.fixedUntil === r.year) changes.push(`The fixed rate on ${acc.name} ends ${acc.fixedMonth > 0 ? `in ${['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][acc.fixedMonth - 1]} ${acc.fixedUntil}` : 'this year'}${acc.rateAfterFix !== null && acc.rateAfterFix !== undefined ? `; the plan assumes ${acc.rateAfterFix}% afterwards` : ''}. Shop around for a new deal three to six months before.`);
     });
     if (debts.length && r.debtInterest > 0.5) debts.push(line('Interest charged this year', -r.debtInterest, 'Part of the payments above goes on this'));
 

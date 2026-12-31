@@ -1363,6 +1363,32 @@ dialog#updateDlg::backdrop { background: rgba(0, 0, 0, 0.45); }
 
 .heat-cell.na { background: repeating-linear-gradient(135deg, transparent 0 5px, var(--grid) 5px 6px); }
 
+/* ---------- tabs: Present, Goals, Next steps | goals | Your figures, Scenarios (pinned at the right on a phone) */
+.main-tabs { display: flex; align-items: stretch; gap: 2px; }
+.main-tabs > button {
+  border: none; background: none; cursor: pointer; padding: 11px 11px; white-space: nowrap;
+  color: var(--text-2); border-bottom: 2px solid transparent; font: inherit; font-weight: 600; display: inline-flex; align-items: center; gap: 7px;
+}
+.main-tabs > button .glyph { width: 15px; height: 15px; }
+.main-tabs > button:hover { color: var(--text); }
+.main-tabs > button[aria-selected="true"] { color: var(--text); font-weight: 700; border-bottom-color: var(--accent); }
+.tab-count { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 0.72rem; font-weight: 700; }
+
+/* ---------- present: where the money goes (a flow diagram) */
+.flow-pic { margin-top: 6px; }
+.sankey { display: block; height: auto; overflow: visible; }
+.sankey .sk-link { stroke-opacity: 0.28; transition: stroke-opacity 0.15s; }
+.sankey .sk-link:hover { stroke-opacity: 0.55; }
+.sankey .sk-label { font-size: 13px; font-weight: 600; fill: var(--text); }
+.sankey .sk-value { font-size: 12.5px; font-weight: 500; fill: var(--text-2); }
+.sankey .sk-halo { paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; }
+.io-sum.flow-sum { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.flow-table tr.group th { padding-top: 12px; font-weight: 700; }
+.flow-table tr.detail th { padding-left: 1.4em; font-weight: 400; color: var(--text-2); }
+.flow-table tr.total th, .flow-table tr.total td { font-weight: 700; border-top: 1px solid var(--border); }
+.flow-table td { text-align: right; font-variant-numeric: tabular-nums; }
+@media (max-width: 900px) { .io-sum.flow-sum { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
 /* ---------- tabs: Home | goals | Finances, Scenarios (pinned at the right on a phone) */
 .goal-tabs, .side-tabs { display: flex; align-items: stretch; gap: 2px; }
 .side-tabs { margin-left: auto; }
@@ -1373,6 +1399,8 @@ dialog#updateDlg::backdrop { background: rgba(0, 0, 0, 0.45); }
 .goal-tabs > button:hover, .side-tabs > button:hover { color: var(--text); }
 .goal-tabs > .goal-tab[aria-selected="true"] { color: var(--text); font-weight: 650; border-bottom-color: var(--gc); }
 .side-tabs > button[aria-selected="true"] { color: var(--text); font-weight: 650; border-bottom-color: var(--accent); }
+@media (min-width: 761px) { .side-tabs > button { padding: 11px 9px; } .goal-tabs { gap: 5px; padding: 0 4px; } .side-tabs > .tab-plan { margin-left: 4px; } }
+@media (min-width: 761px) and (max-width: 1440px) { .goal-tabs > .goal-tab .glyph { display: none; } .goal-tabs > .goal-tab { padding: 5px 11px; } }
 .goal-tabs > .tab-add { color: var(--accent); font-size: 1.15rem; font-weight: 600; padding: 8px 12px; }
 .tab-group-label { display: none; }
 /* Goal tabs are pills in the goal's colour, like its badge; the open one is ringed. */
@@ -1921,3 +1949,108 @@ body.setup-only .setup-focus { outline: none; }
 /* A long name keeps its whole width: the tags move to the next line instead of cutting it off. */
 .item-head { flex-wrap: wrap; }
 .item-head input.name { flex: 1 1 22ch; min-width: 14ch; }
+
+/* ---------- Present: the flow diagram, interactive (hover for the detail, click a box to keep it) */
+.flow-pic { position: relative; }
+.sankey .sk-node { cursor: pointer; outline: none; }
+.sankey .sk-node rect { transition: opacity 0.15s; }
+.sankey .sk-node:focus-visible rect, .sankey .sk-node.pinned rect { stroke: var(--text); stroke-width: 2px; }
+.sankey .sk-link, .sankey .sk-node { transition: stroke-opacity 0.15s, opacity 0.15s; }
+.sankey.sk-focus .sk-link { stroke-opacity: 0.07; }
+.sankey.sk-focus .sk-link.on { stroke-opacity: 0.6; }
+.sankey.sk-focus .sk-node:not(.on) { opacity: 0.35; }
+.sk-tip {
+  position: absolute; z-index: 5; width: max-content; min-width: 190px; max-width: 280px; pointer-events: none;
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: 10px; padding: 10px 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14); font-size: 0.84rem; display: grid; gap: 3px;
+}
+.sk-tip[hidden] { display: none; }
+.tip-amt { font-size: 1.15rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.tip-amt span { font-size: 0.8rem; font-weight: 500; color: var(--text-2); }
+.tip-note { color: var(--text-2); }
+.fd-rows { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 1px; }
+.fd-rows li { display: grid; grid-template-columns: minmax(0, 1fr) auto 3em; gap: 10px; padding: 3px 0; border-top: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+.fd-rows li:first-child { border-top: 0; }
+.fd-rows small { color: var(--muted); text-align: right; }
+.flow-detail { border-top: 1px solid var(--border); margin-top: 10px; padding-top: 12px; }
+.flow-hint { margin: 0; color: var(--muted); font-size: 0.86rem; }
+.fd-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.fd-head h3 { margin: 0; font-size: 1rem; }
+.fd-head p { margin: 2px 0 0; color: var(--text-2); font-size: 0.88rem; }
+.fd-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px 28px; margin-top: 10px; font-size: 0.88rem; }
+.fd-cols h4 { margin: 0 0 4px; font-size: 0.74rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+#flowExpand .glyph { width: 14px; height: 14px; }
+dialog.flow-dlg { width: min(1400px, calc(100vw - 24px)) !important; }
+.flow-big { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 24px; align-items: start; }
+.flow-big .flow-detail { border-top: 0; margin: 0; padding: 0 0 0 20px; border-left: 1px solid var(--border); position: sticky; top: 0; }
+.flow-big .fd-cols { grid-template-columns: 1fr; }
+@media (max-width: 900px) { .flow-big { grid-template-columns: 1fr; } .flow-big .flow-detail { border-left: 0; padding: 12px 0 0; border-top: 1px solid var(--border); } }
+
+/* ---------- Future: goals first, the chance as a number out of 100 futures */
+.gc-chance { display: flex; align-items: baseline; gap: 8px; margin: 12px 0 4px; }
+.gc-num { font-size: 2.5rem; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+.gc-of { font-size: 0.88rem; }
+.gc-meter { height: 8px; border-radius: 4px; overflow: hidden; margin: 6px 0 10px; background: rgba(255, 255, 255, 0.24); }
+.gc-meter span { display: block; height: 100%; background: #fff; border-radius: 4px; }
+.goal-tile .gc-of { color: rgba(255, 255, 255, 0.86); }
+.goal-tile .ways { background: rgba(255, 255, 255, 0.12); border-color: rgba(255, 255, 255, 0.25); color: #fff; font-size: 0.84rem; margin-top: 8px; }
+.goal-tile .ways-wait { color: rgba(255, 255, 255, 0.8); }
+
+/* ---------- Next steps: the plan's steps as a checklist; suggestions side by side */
+.todo-item { grid-template-columns: 22px minmax(0, 1fr) auto; }
+.todo-check { width: 18px; height: 18px; margin: 1px 0 0; accent-color: var(--accent); cursor: pointer; }
+.todo-body label { cursor: pointer; }
+.todo-item .todo-when { text-align: right; white-space: nowrap; }
+.todo-item.done { opacity: 0.68; }
+.todo-item.done .todo-body strong { text-decoration: line-through; }
+.sg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; margin-top: 8px; }
+#ovTodo .todo { grid-template-columns: minmax(0, 1fr); gap: 0; }
+#ovTodo .todo-item { background: none; border-radius: 0; border-top: 1px solid var(--border); padding: 12px 4px; }
+#ovTodo .todo-item:first-child { border-top: 0; }
+#ovTodo .todo-item .todo-when { font-weight: 600; font-size: 0.8rem; padding: 2px 9px; border-radius: 20px; background: var(--surface-2); color: var(--text-2); }
+#ovTodo .todo-item.now .todo-when { background: var(--accent-soft); color: var(--accent); }
+.sg-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 760px) { .sg-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* ---------- the pages of a section (Present, Goals, Next steps), above the page itself */
+.sub-nav { margin: 0 0 14px; }
+.sub-nav .chip { text-decoration: none; display: inline-flex; gap: 8px; align-items: center; }
+.sub-nav .chip[aria-current="page"] { background: var(--text); color: var(--surface); border-color: var(--text); font-weight: 600; }
+.sub-nav .chip .count { opacity: 0.65; font-size: 0.78rem; }
+#moneyNav { display: none; }
+
+/* ---------- a pencil in a card's corner: the figures behind it; a way back from a page of figures */
+.card.has-pen { position: relative; padding-right: 56px; }
+.pen-menu { position: absolute; top: 12px; right: 12px; z-index: 6; }
+.pen-menu > summary {
+  list-style: none; width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; cursor: pointer;
+  border: 1px solid var(--border-strong); background: var(--surface); color: var(--text-2);
+}
+.pen-menu > summary::-webkit-details-marker { display: none; }
+.pen-menu > summary:hover, .pen-menu[open] > summary, .pen-menu > summary:focus-visible { color: var(--accent); border-color: var(--accent); }
+.pen-menu .glyph { width: 15px; height: 15px; }
+.pen-list {
+  position: absolute; right: 0; top: 38px; min-width: 210px; display: grid; padding: 6px;
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+}
+.pen-head { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); padding: 4px 10px 2px; }
+.pen-list a { padding: 8px 10px; border-radius: 6px; color: var(--text); text-decoration: none; font-weight: 500; }
+.pen-list a:hover, .pen-list a:focus-visible { background: var(--hover); }
+.back-link { display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--surface); color: var(--text); text-decoration: none; font-weight: 600; }
+.back-link:hover { border-color: var(--accent); color: var(--accent); }
+.scen-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
+.scen-card h2 { margin: 0 0 4px; }
+.scen-card .sub { margin: 0; max-width: 760px; }
+[data-flow-edit] .glyph { width: 13px; height: 13px; }
+
+/* Portfolio: the year picker stays at the top right whichever year is shown (a longer line of text
+   wraps, rather than pushing the picker under it). */
+#homePortfolio > .card-head { flex-wrap: nowrap; }
+#homePortfolio > .card-head > div:first-child { flex: 1 1 auto; min-width: 0; }
+#homePortfolio > .card-head > .controls { flex: 0 0 auto; }
+@media (max-width: 900px) { #homePortfolio > .card-head { flex-wrap: wrap; } }
+@media (max-width: 600px) { #homePortfolio .pf-ahead { flex-wrap: wrap; max-width: 100%; } #homePortfolio > .card-head > .controls { max-width: 100%; } }
+
+/* A defined benefit pension in the portfolio: a yearly income, its lump sum under it. */
+.pf-row.db .pf-was small, .pf-row.db .pf-now small { display: block; font-weight: 400; color: var(--muted); font-size: 0.74rem; }
+.pf-row.db .pf-name small { max-width: 34em; }
