@@ -1346,11 +1346,13 @@ test.describe('Horizon app', () => {
     const card = page.locator('#ovInsights [data-insight="guide-questions"]');
     await expect(card).toContainText('questions about your plan');
     await card.locator('button:has-text("Answer them")').click();
-    await expect(page.locator('#gdTitle')).toHaveText('How does Alex pay into the workplace pension?');
+    // Alex's salary sacrifice is already in the plan, so Sam's comes first.
+    await expect(page.locator('#gdTitle')).toHaveText('How does Sam pay into the workplace pension?');
     await expect(page.locator('#gdBody .q-rec').first()).toHaveText('Recommended');
-    await page.click('#gdBody [data-q="pension-how-p1:sacrifice"]');
+    await page.click('#gdBody [data-q="pension-how-p2:sacrifice"]');
     await page.click('#gdNext');
-    await expect(page.locator('#gdTitle')).toHaveText('How much goes into Alex’s pension each month?');
+    // The pension amounts are already in the plan, so they are not asked first.
+    await expect(page.locator('#gdTitle')).not.toHaveText('How much goes into Sam’s pension each month?');
     // Skip ahead to the shares question and pick the growth mix.
     for (let i = 0; i < 12; i++) {
       if ((await page.locator('#gdTitle').innerText()).startsWith('How much of your investments')) break;
@@ -1361,9 +1363,30 @@ test.describe('Horizon app', () => {
     await page.click('#gdNext');
     await expect(page.locator('#guideDlg')).toBeHidden();
     const p = await page.evaluate(() => window.__horizon.ws.scenarios[0].plan);
-    expect(p.income.find(i => i.owner === 'p1' && i.kind === 'salary').sacrifice).toBe(true);
+    expect(p.income.find(i => i.owner === 'p2' && i.kind === 'salary').sacrifice).toBe(true);
     expect([p.assumptions.stockPctNow, p.assumptions.stockPctRetire]).toEqual([100, 80]);
     expect(await page.evaluate(() => Object.keys(window.__horizon.ws.guides.questions.answers))).toContain('mix');
+  });
+
+  test('questions about your plan: an old answer does not undo a later change to the plan', async ({ page }) => {
+    // Answered once (salary sacrifice, small amounts); the plan was changed on the Income page since.
+    const pay = await page.evaluate(() => {
+      const w = window.__horizon.ws;
+      const it = w.scenarios[0].plan.income.find(i => i.owner === 'p1' && i.kind === 'salary');
+      it.sacrifice = false;
+      w.guides.questions = { date: '2026-01-01', answers: { 'pension-how-p1': 'sacrifice', 'pension-amounts-p1': { employeePension: 1, employerPension: 1 } } };
+      window.__horizon.refresh();
+      return { ee: it.employeePension, er: it.employerPension };
+    });
+    await page.locator('#ovInsights [data-insight="guide-questions"] button:has-text("Answer them")').click();
+    // The answer that no longer fits is asked again; the amounts the plan holds are kept.
+    await expect(page.locator('#gdTitle')).toHaveText('How does Alex pay into the workplace pension?');
+    await expect(page.locator('#gdBody [data-q="pension-how-p1:sacrifice"]')).toHaveAttribute('aria-pressed', 'false');
+    while ((await page.locator('#gdNext').innerText()) !== 'Save answers') await page.click('#gdNext');
+    await page.click('#gdNext');
+    const it = await page.evaluate(() => window.__horizon.ws.scenarios[0].plan.income.find(i => i.owner === 'p1' && i.kind === 'salary'));
+    expect(it.sacrifice).toBe(false);
+    expect([it.employeePension, it.employerPension]).toEqual([pay.ee, pay.er]);
   });
 
   test('home portfolio: today or years ahead', async ({ page }) => {

@@ -6260,6 +6260,9 @@
         id: `pension-how-${x.id}`, title: `How does ${x.name} pay into the workplace pension?`,
         why: 'It decides whether the full tax relief arrives on its own, and whether NI is saved too. A payslip shows it: a lower salary line means salary sacrifice; the pension coming off before tax means “net pay”; a statement saying “basic rate relief added” means relief at source.',
         current: pay.sacrifice ? 'sacrifice' : null,
+        // An answer only fits while the plan still agrees (salary sacrifice switched on or off elsewhere).
+        fits: v => (v === 'sacrifice') === !!pay.sacrifice,
+        fromPlan: true,
         options: [
           { value: 'sacrifice', label: 'Salary sacrifice', text: 'A lower salary, paid in by the employer: relief is automatic and NI is saved too.', recommended: true },
           { value: 'netpay', label: 'Taken off before tax', text: 'Relief is automatic. Ask whether salary sacrifice is offered: it also saves NI.' },
@@ -6275,6 +6278,7 @@
         fields: [['employeePension', `${x.name} pays`], ['employerPension', 'The employer adds']],
         pct: pay.pensionMode === 'pct',
         current: { employeePension: pay.employeePension, employerPension: pay.employerPension },
+        fromPlan: true,
         apply: (q, v) => { const it = q.income.find(i => i.id === pay.id); if (it) { it.employeePension = Math.max(0, +v.employeePension || 0); it.employerPension = Math.max(0, +v.employerPension || 0); } },
       });
     }
@@ -6284,6 +6288,8 @@
       id: 'under100k', title: 'Would you salary sacrifice pay above £100,000 into your pension?',
       why: 'Between £100,000 and £125,140 the personal allowance is taken away, so that pay is taxed at over 60% (69.5% in Scotland, with NI), Tax-Free Childcare stops and, in England, the 30 hours of free childcare too. Sacrificing it into the pension keeps nearly all of it, up to the £60,000 a year that can go into a pension.',
       current: E.stayUnderLine(p.strategy) === 100000 ? 'yes' : null,
+      fits: v => (v === 'yes') === (E.stayUnderLine(p.strategy) === 100000),
+      fromPlan: true,
       options: [
         { value: 'yes', label: 'Yes, stay under £100,000', text: ani.some(a => a.ani > R.PA_TAPER_START + R.PENSION_ANNUAL_ALLOWANCE) ? 'The plan raises the sacrifice each year, as far as the £60,000 pension allowance goes: with income this high it brings it down but not under the line.' : 'The plan raises the sacrifice each year so income stays just under the line.', recommended: true },
         { value: 'no', label: 'No', text: 'The pay is taken as salary and taxed.' },
@@ -6378,6 +6384,7 @@
         id: 'reserve-emergency', title: 'Where do you keep your emergency fund?',
         why: `Money for the unexpected (losing a job, a boiler, the car): usually 3–6 months of spending, in easy-access cash. The plan keeps the cash buffer (${money(p.strategy.cashReserve)}) aside; Home then marks it as set aside in that account, so you know it is not for spending or investing.`,
         current: em ? em.accountId || null : null,
+        fromPlan: true,
         options: holders.map(a => ({ value: a.id, label: a.name, text: a.type === 'cash' || a.holding === 'cash' ? 'Reachable at once, and it doesn’t fall.' : 'Invested: it can fall just when it is needed, and takes a few days to sell.', recommended: a === firstCash }))
           .concat([{ value: 'none', label: 'I don’t keep one', text: 'Worth building one before investing more.' }]),
         apply: (q, v) => setReserve(q, r => r.kind === 'emergency', v, { kind: 'emergency', name: 'Emergency fund' }),
@@ -6392,6 +6399,7 @@
           id: `reserve-saving-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, title: `Where does the money for “${name}” build up?`,
           why: `The plan has ${money(evs[0].amount)} for it in ${evs[0].year}, then again every ${evs[1].year - evs[0].year} years (today’s money). Putting a little aside each year means it is there when needed; Home shows how much of the account is for it, so it isn’t spent on something else.`,
           current: cur ? cur.accountId || null : null,
+          fromPlan: true,
           options: holders.map(a => ({ value: a.id, label: a.name, text: a.type === 'cash' ? 'Safe; earns interest.' : 'Invested until needed: grows more, can dip.', recommended: a === rec }))
             .concat([{ value: 'none', label: 'Not set aside', text: 'Paid from that year’s money when it comes.' }]),
           apply: (q, v) => setReserve(q, r => r.kind === 'saving' && r.eventName === name, v, { kind: 'saving', name, eventName: name }),
@@ -6404,6 +6412,7 @@
           id: `reserve-budget-${e.id}`, title: `Follow “${e.name}” as a yearly budget?`,
           why: `The plan counts ${money(e.amount)} a year as spent. In practice it sits in the bank until it is, and some years not all of it goes, so balances differ from the plan. As a budget, Home shows it as available until spent, and each yearly review asks how much is left: kept for the year after, or freed up to invest.`,
           current: cur ? cur.accountId || null : null,
+          fromPlan: true,
           options: (cashes.length ? cashes : holders).map((a, i) => ({ value: a.id, label: `Yes, in ${a.name}`, text: 'Shown there as set aside until spent.', recommended: i === 0 }))
             .concat([{ value: 'none', label: 'No', text: 'It stays part of the spending list only.' }]),
           apply: (q, v) => setReserve(q, r => r.kind === 'budget' && r.expenseId === e.id, v, { kind: 'budget', name: e.name, expenseId: e.id }),
@@ -6427,7 +6436,21 @@
     }
     return out;
   }
-  const questionsLeft = () => { const a = (ws.guides.questions || {}).answers || {}; return model ? planQuestions().filter(q => !(q.id in a)).length : 0; };
+  // Saved answers that the plan has since moved away from (a pension changed on the Income page,
+  // say) are dropped: the plan is what counts, and saving the guide must not put the old answer back.
+  const sameAnswer = (v, cur) => (v && typeof v === 'object' && cur && typeof cur === 'object'
+    ? Object.keys(cur).every(k => Math.abs((+v[k] || 0) - (+cur[k] || 0)) < 0.005) : v === cur);
+  const fitsPlan = (q, v) => (q.fits ? q.fits(v) : q.current === null || q.current === undefined || sameAnswer(v, q.current));
+  function questionAnswers(qs) {
+    const a = { ...((ws.guides.questions || {}).answers || {}) };
+    for (const q of qs) if (q.id in a && !fitsPlan(q, a[q.id])) delete a[q.id];
+    return a;
+  }
+  // A question counts as answered once the plan already holds what was typed in, in the guide or
+  // anywhere else (pension amounts, salary sacrifice, where money is kept). Settings that are only
+  // defaults (the shares mix) are still asked until answered.
+  const questionKnown = (q, a) => q.id in a || (!!q.fromPlan && q.current !== null && q.current !== undefined);
+  const questionsLeft = () => { if (!model) return 0; const qs = planQuestions(); const a = questionAnswers(qs); return qs.filter(q => !questionKnown(q, a)).length; };
 
   function questionStep(q) {
     return {
@@ -6585,7 +6608,7 @@
       name: 'Questions about your plan',
       finishLabel: 'Save answers',
       // Questions not answered yet come first.
-      init: () => { const a = { ...((ws.guides.questions || {}).answers || {}) }; const qs = planQuestions(); return { qs: qs.filter(q => !(q.id in a)).concat(qs.filter(q => q.id in a)), a }; },
+      init: () => { const qs = planQuestions(); const a = questionAnswers(qs); return { qs: qs.filter(q => !questionKnown(q, a)).concat(qs.filter(q => questionKnown(q, a))), a }; },
       steps: s => s.qs.map(questionStep),
       finish: s => {
         const before = plan();
