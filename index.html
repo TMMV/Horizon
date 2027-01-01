@@ -65,7 +65,6 @@
       <section class="card do-card" id="ovDo" aria-labelledby="ovDoTitle">
         <div class="card-head"><div>
           <h2 id="ovDoTitle">What to do, and when</h2>
-          <p class="sub">Everything in one place: first anything that needs you, then what the plan says to do and when, then suggestions worth a look.</p>
         </div></div>
         <div class="do-needs" id="ovNeeds"></div>
         <div class="do-block" id="ovTodo"></div>
@@ -74,7 +73,7 @@
       <section class="card scen-card" id="adviceScen" aria-labelledby="adviceScenTitle">
         <div>
           <h2 id="adviceScenTitle">Try a what-if</h2>
-          <p class="sub">Scenarios are copies of your plan with one thing changed: retire earlier, overpay the mortgage, a job change. See how each does on every goal, side by side, without touching your plan.</p>
+          <p class="sub">Copies of your plan with one thing changed.</p>
         </div>
         <button type="button" class="btn primary" id="adviceScenOpen">Open Scenarios</button>
       </section>
@@ -86,7 +85,6 @@
         <div class="card-head">
           <div>
             <h2 id="ovGoalsTitle">Your goals</h2>
-            <p class="sub" id="ovGoalsSub">Will you get there? Each goal is tried against 100 possible futures for markets and prices. Open one for why, and what would change it.</p>
           </div>
           <div class="controls">
             <button type="button" class="btn small" id="ovAddGoal">+ Add a goal</button>
@@ -148,7 +146,7 @@
           <div class="card-head">
             <div>
               <h2>Money in and out each year</h2>
-              <p class="sub">Above the line: where money comes from. Below: where it goes. Saving includes ISA, GIA, cash buffer and your own pension contributions. Click a name in the key to hide it.</p>
+              <p class="sub">Above the line: money in. Below: where it goes.</p>
             </div>
             <div class="controls" data-inflation></div>
           </div>
@@ -171,7 +169,6 @@
           <div class="card-head">
             <div>
               <h2>How your plans have turned out</h2>
-              <p class="sub">Each review saves your actual numbers and the projection you made, so the next one can show how close it was.</p>
             </div>
             <div class="controls">
               <button type="button" class="btn small" id="checkinBtn" title="Save today's figures and projection without the guided review">Save a snapshot</button>
@@ -184,7 +181,7 @@
         <div class="card" id="progReview" hidden></div>
         <details class="card">
           <summary><h2 class="inline-h">Add a past year by hand</h2></summary>
-          <p class="sub">Backfill earlier years from old spreadsheets. Only net worth and spending are needed.</p>
+          <p class="sub">Only net worth and spending are needed.</p>
           <form class="inline-form" id="manualCheckin">
             <label class="field">Year<input type="number" name="year" required min="1990" max="2100"></label>
             <label class="field">Net worth (£)<input type="text" inputmode="decimal" name="netWorth" required></label>
@@ -202,7 +199,6 @@
         <div class="card-head">
           <div>
             <h2>Scenarios</h2>
-            <p class="sub">Each scenario is a full copy of your plan with something changed. Here is how each one does on every goal. Open one to look at it everywhere else in Horizon.</p>
           </div>
           <div class="controls">
             <label class="sr-only" for="scenarioSelect">Open scenario</label>
@@ -215,13 +211,13 @@
       </div>
       <div class="card" id="compareCard">
         <h2>Compare two choices</h2>
-        <p class="sub">Common decisions, worked out on the plan you have open. Nothing is saved unless you keep them as scenarios.</p>
+        <p class="sub">Nothing is saved unless you keep it.</p>
         <div class="idea-chips" id="cmpGrid"></div>
         <div id="cmpResult"></div>
       </div>
       <div class="card">
         <h2>Add a what-if</h2>
-        <p class="sub">Each one adds a scenario: a copy of the plan you have open, with that change.</p>
+        <p class="sub">Each adds a copy of this plan with that change.</p>
         <div class="idea-chips" id="ideaGrid"></div>
       </div>
     </section>
@@ -383,7 +379,7 @@
         <div>
           <p class="wiz-step">Between reviews</p>
           <h2 id="udTitle">Update balances</h2>
-          <p class="sub">Enter what an account holds on the date below, from a banking app or statement. Leave the rest as estimated. Your goals keep using the figures from your last review; these updates feed into the next one.</p>
+          <p class="sub">Leave the rest as estimated.</p>
         </div>
         <button type="button" class="btn ghost icon-btn" id="udClose" aria-label="Close">✕</button>
       </header>

@@ -65,27 +65,29 @@ test.describe('Horizon app', () => {
     // The example's figures are as at the last 1 September: Home estimates each balance since.
     await tab(page, 'present');   // the portfolio is on Present
     await expect(page.locator('#homePortfolio .pf-row.head')).toContainText('1 Sep');
-    // Four groups, folded at first; opened they show every account.
-    await expect(page.locator('#homePortfolio .pf-row.access')).toHaveCount(4);
+    // A row for each slice, folded at first; opened they show every account, the mortgage with the property.
+    await expect(page.locator('#homePortfolio .pf-row.type')).toHaveCount(6);
     await expect(page.locator('#homePortfolio [data-account]')).toHaveCount(0);
     await openGroups(page);
     await expect(page.locator('#homePortfolio [data-account]')).toHaveCount(9);
-    await expect(page.locator('#homePortfolio .pf-row.single')).toHaveCount(5);   // types with one account are one row
-    await expect(page.locator('#homePortfolio .pf-row.group')).toHaveCount(6);   // a section with one kind of account shows its accounts without a second row
-    await openGroups(page);
-    await expect(page.locator('#homePortfolio .pf-row.single', { hasText: 'Property' })).toContainText('£320,000');
+    await expect(page.locator('#homePortfolio .pf-row.acct', { hasText: '£320,000' })).toHaveCount(1);
+    await expect(page.locator('#homePortfolio .pf-row.type[data-type="property"]')).toContainText(/£[\d,]+, less £[\d,]+ owed/);
     await expect(page.locator('#homePortfolio .pf-row.head')).toContainText('Today (estimated)');
     // No duplicate key, and no "Estimated" tag on every row.
     await expect(page.locator('#homePortfolio .pf-keys')).toHaveCount(0);
     await expect(page.locator('#homePortfolio .src')).toHaveCount(0);
-    await expect(page.locator('#homePortfolio')).toContainText('Estimated net worth today');
+    await expect(page.locator('#homePortfolio')).toContainText('Net worth');
     // A donut, and the accounts grouped by when the money can be used.
     await expect(page.locator('#homePortfolio .pf-donut circle')).toHaveCount(6);
-    await expect(page.locator('#homePortfolio .pf-donut')).toContainText('What you own');
-    // Net worth is worked out beside it, so the figures add up.
-    await expect(page.locator('#pfSum')).toContainText('What you own');
-    await expect(page.locator('#pfSum')).toContainText('What you owe');
-    await expect(page.locator('#pfSum .total')).toContainText(await page.locator('#homePortfolio .hero-value').innerText());
+    // The slices add up to the net worth in the middle: property is what is left after the mortgage.
+    const lone = t => +t.replace(/[^0-9]/g, '');
+    const slices = await page.locator('#homePortfolio .pf-donut .arc').evaluateAll(els => els.map(e => e.getAttribute('aria-label')));
+    const middle = lone(await page.locator('#homePortfolio .pf-donut-centre strong').innerText());
+    expect(Math.abs(slices.reduce((a, l) => a + lone(l.match(/£[\d,]+/)[0]), 0) - middle)).toBeLessThan(6);
+    expect(slices.join(' ')).toContain('Property, less the mortgage');
+    // Beside it, a row for each slice with the same figure.
+    const rows = await page.locator('#homePortfolio .pf-row.type .pf-now strong').allInnerTexts();
+    expect(rows.map(lone)).toEqual(slices.map(l => lone(l.match(/£[\d,]+/)[0])));
     // Hover a slice: the centre gives its details and its row lights up; leave and it resets.
     // Move the mouse onto the middle of the property slice.
     const at = await page.locator('#homePortfolio .pf-donut .arc[data-type="property"]').evaluate(c => {
@@ -96,24 +98,21 @@ test.describe('Horizon app', () => {
       return { x: box.left + (70 + r * Math.cos(a)) * k, y: box.top + (70 + r * Math.sin(a)) * k };
     });
     await page.mouse.move(at.x, at.y);
-    await expect(page.locator('#homePortfolio .pf-donut-centre')).toContainText('% of what you own');
+    await expect(page.locator('#homePortfolio .pf-donut-centre')).toContainText('% of net worth');
     await expect(page.locator('#homePortfolio .pf-row.hl[data-type="property"]')).toHaveCount(1);   // groups are open here
-    await page.locator('#homePortfolio .hero-value').hover();
-    await expect(page.locator('#homePortfolio .pf-donut-centre')).toContainText('What you own');
+    await page.locator('#pfTitle').hover();
+    await expect(page.locator('#homePortfolio .pf-donut-centre')).toContainText('Net worth');
     await expect(page.locator('#homePortfolio .pf-row.hl')).toHaveCount(0);
-    // Clicking the ISAs slice opens its accounts.
+    // Clicking the ISAs slice closes and opens its accounts.
     await page.locator('#homePortfolio .pf-donut .arc[data-type="isa"]').focus();
     await page.keyboard.press('Enter');
-    await expect(page.locator('#homePortfolio .pf-row.acct').first()).toBeVisible();
+    await expect(page.locator('#homePortfolio .pf-row.type[data-type="isa"]')).not.toHaveClass(/open/);
     await page.locator('#homePortfolio .pf-donut .arc[data-type="isa"]').focus();
     await page.keyboard.press('Enter');
+    await expect(page.locator('#homePortfolio .pf-row.type[data-type="isa"]')).toHaveClass(/open/);
     // A homeowner's Lifetime ISA is for retirement only.
-    await expect(page.locator('#homePortfolio .pf-row.access.locked')).not.toContainText('first home');
-    await expect(page.locator('#homePortfolio .pf-row.access')).toHaveCount(4);
-    await expect(page.locator('#homePortfolio .pf-row.access.now')).toContainText('% of what you own');
-    await expect(page.locator('#homePortfolio .pf-row.access.locked')).toContainText('Pensions from 57');
-    await expect(page.locator('#homePortfolio .pf-row.access.property')).toContainText('selling');
-    await expect(page.locator('#homePortfolio')).toContainText('from your figures as at');
+    await expect(page.locator('#homePortfolio .pf-list')).not.toContainText('first home');
+    await expect(page.locator('#homePortfolio .pf-row.type[data-type="pension"]')).toContainText('From 57');
     await tab(page, 'home');
     await expect(page.locator('#ovGoalStrip .goal-tile:not(.add)')).toHaveCount(3);
     await expect(page.locator('#ovGoalStrip .goal-tile').first()).toContainText('in 100 futures');
@@ -159,12 +158,10 @@ test.describe('Horizon app', () => {
     await tab(page, 'present');
     // Accounts are folded under their type; the header says one was updated.
     await openGroups(page);
-    await expect(page.locator('#homePortfolio .pf-row.acct').first()).toBeHidden();
-    await expect(page.locator('#homePortfolio .pf-row.group', { hasText: 'ISAs' })).toContainText('1 updated');
-    await page.locator('#homePortfolio .pf-row.group', { hasText: 'ISAs' }).locator('.pf-toggle').click();
-    await expect(page.locator('#homePortfolio .pf-row.acct').nth(0)).toBeVisible();
-    await expect(page.locator('#homePortfolio .pf-row.acct').nth(0)).toContainText('Updated today');
-    await expect(page.locator('#homePortfolio .pf-row.acct').nth(0)).toContainText('£30,000');
+    await expect(page.locator('#homePortfolio .pf-row.type[data-type="isa"]')).toContainText('1 updated');
+    const isa = page.locator('#homePortfolio .pf-row.acct', { hasText: 'Updated today' });
+    await expect(isa).toHaveCount(1);
+    await expect(isa).toContainText('£30,000');
     await expect(page.locator('#homePortfolio .src.updated')).toHaveCount(2);   // the ISAs header and the account
     // Recorded in every scenario that has the account; the projection still starts from the figures.
     const latest = await page.evaluate(() => window.__horizon.ws.scenarios.map(s => s.plan.accounts[1].latest));
@@ -189,8 +186,8 @@ test.describe('Horizon app', () => {
     await expect(page.locator('#notifyPop [data-notify="update"], #notifyPop [data-notify="review"]').first()).toBeVisible();
     await expect(page.locator('#notifyPop [data-notify="save"]')).toHaveCount(0);   // saving lives in the Data menu only
     await tab(page, 'present');   // the portfolio is on Present
-    await expect(page.locator('#homePortfolio')).toContainText('Estimated net worth today');
-    await expect(page.locator('#homePortfolio .delta')).toContainText('since your last update');
+    await expect(page.locator('#homePortfolio')).toContainText('Net worth');
+    await expect(page.locator('#homePortfolio .pf-donut-centre')).toContainText('since your last update');
   });
 
   test('a change of job: the pay stops in a month, a new one starts later, and the gap has no pay', async ({ page }) => {
@@ -603,6 +600,9 @@ test.describe('Horizon app', () => {
       await go(page, `finances/${sub}`);
       await asTable(page.locator(box));
       await expect(page.locator(`${box} .chart-table tbody tr`).first()).toBeVisible();
+      // How it is worked out is a click away.
+      const why = page.locator(`${box} details.why`).filter({ has: page.locator('.explain') }).first();
+      if (await why.count()) await why.locator('summary').click();
       await expect(page.locator(`${box} .explain`).first()).toBeVisible();
       await expect(page.locator('#asOfBar')).toContainText('Your figures are as at');
     }
@@ -1002,7 +1002,7 @@ test.describe('Horizon app', () => {
     const isa = todo.locator('.todo-item', { hasText: 'a month into ISAs' }).first();
     await isa.locator('input.todo-check').check();
     await expect(todo.locator('.todo-item.done', { hasText: 'a month into ISAs' })).toHaveCount(1);
-    await expect(todo).toContainText(/1 of \d+ ticked/);
+    await expect(todo).toContainText(/1 of \d+ done/);
     await page.reload();
     await page.waitForFunction(() => window.__horizon && window.__horizon.model);
     await tab(page, 'advice');
@@ -1274,7 +1274,7 @@ test.describe('Horizon app', () => {
     await page.click('#ovGroup button[data-by="access"]');
     await expect(page.locator('#ovLegend')).toContainText('Available now');
     await expect(page.locator('#ovLegend')).toContainText('Pensions & Lifetime ISAs');
-    await expect(page.locator('#ovChartSub')).toContainText('add up to your net worth');
+    await expect(page.locator('#ovChartSub')).toContainText('On average returns');
     // Charts run to the end of the plan by default; stopping them at 85 is a choice. The table
     // still has every year.
     const sel = page.locator('#view-home .show-to select').first();
@@ -1401,11 +1401,11 @@ test.describe('Horizon app', () => {
 
   test('"i" explanations and suggestion markers', async ({ page }) => {
     // An "i" beside a heading explains it; Escape closes it.
-    await tab(page, 'present');   // the portfolio is on Present
-    const info = page.locator('#homePortfolio .info-btn[aria-label="About: Available or locked away"]').first();
+    await tab(page, 'advice');
+    const info = page.locator('#view-advice .info-btn[aria-label="About: Worth a look"]').first();
     await info.click();
     await expect(page.locator('#infoPop')).toBeVisible();
-    await expect(page.locator('#infoPop')).toContainText('Lifetime ISAs (from 60');
+    await expect(page.locator('#infoPop')).toContainText('rules of thumb');
     await expect(info).toHaveAttribute('aria-expanded', 'true');
     await page.keyboard.press('Escape');
     await expect(page.locator('#infoPop')).toBeHidden();
@@ -1441,7 +1441,7 @@ test.describe('Horizon app', () => {
     expect(years).toEqual([...years].sort((a, b) => a - b));
     await expect(todo).toContainText('By 5 April');
     // Retirement: when each person stops, and later the State Pension to claim.
-    await todo.locator('summary').click();
+    await todo.locator('details.more > summary').click();
     await expect(todo).toContainText('Alex retires at');
     await expect(todo).toContainText('claim the State Pension');
     await todo.locator('.todo-item[data-when="Every year"]', { hasText: 'By 5 April' }).locator('button').click();
@@ -1498,7 +1498,7 @@ test.describe('Horizon app', () => {
     expect([it.employeePension, it.employerPension]).toEqual([pay.ee, pay.er]);
   });
 
-  test('a defined benefit pension shows under Locked away as an income, not counted in net worth', async ({ page }) => {
+  test('a defined benefit pension shows under Pensions as an income, not counted in net worth', async ({ page }) => {
     const before = await page.evaluate(() => window.__horizon.model.proj.rows[0].netWorth);
     await page.evaluate(() => {
       const p = window.__horizon.ws.scenarios.find(s => s.id === window.__horizon.ws.activeId).plan;
@@ -1506,7 +1506,7 @@ test.describe('Horizon app', () => {
       window.__horizon.refresh();
     });
     await tab(page, 'present');
-    await page.click('#homePortfolio [data-access="locked"]');
+    await page.click('#homePortfolio .pf-row[data-type="pension"]');
     const row = page.locator('#homePortfolio .pf-row.db');
     await expect(row).toHaveCount(1);
     await expect(row).toContainText('Sam’s USS pension');
@@ -1523,21 +1523,34 @@ test.describe('Horizon app', () => {
   test('home portfolio: today or years ahead', async ({ page }) => {
     await tab(page, 'present');   // the portfolio is on Present
     const box = page.locator('#homePortfolio');
-    const today = await box.locator('.hero-value').innerText();
+    const today = await box.locator('.pf-donut-centre strong').innerText();
     await box.locator('[data-ahead="10"]').click();
-    await expect(box.locator('.hero-label')).toContainText('Expected net worth in');
+    await expect(box.locator('.pf-donut-centre')).toContainText('Net worth in');
     await expect(box.locator('.pf-row.head')).toContainText('(expected)');
-    await expect(box.locator('.delta')).toContainText('in today’s money');
-    expect(await box.locator('.hero-value').innerText()).not.toBe(today);
-    // The donut and the sums follow: net worth = own − owe, for that year.
-    const nums = await box.locator('#pfSum dd').allInnerTexts();
-    const v = t => +t.replace(/[^0-9]/g, '') * (t.includes('−') ? -1 : 1);
-    expect(Math.abs(v(nums[0]) + v(nums[2]) - v(nums[3]))).toBeLessThan(2);
-    expect(v(nums[3])).toBe(v(await box.locator('.hero-value').innerText()));
+    await expect(box.locator('.pf-donut-centre')).toContainText('in today’s money');
+    expect(await box.locator('.pf-donut-centre strong').innerText()).not.toBe(today);
+    // Retirement sits where it falls among the years.
+    const order = await box.locator('[data-ahead]').evaluateAll(els => els.map(e => e.dataset.ahead));
+    const first = await page.evaluate(() => { const H = window.__horizon; return Math.min(...H.ws.scenarios.find(s => s.id === H.ws.activeId).plan.household.people.map(x => x.retireAge - x.age)); });
+    const i = order.indexOf('retire');
+    expect(+order[i - 1]).toBeLessThanOrEqual(first);
+    if (order[i + 1]) expect(+order[i + 1]).toBeGreaterThan(first);
     await box.locator('[data-ahead="retire"]').click();
     await expect(box.locator('#pfTitle')).toHaveText('Where you’ll be');
+    // By type: the same net worth as shares, bonds, cash and property, with more bonds by retirement.
+    const bonds = async () => +(await box.locator('.pf-row[data-type="allbonds"] .pf-two small').innerText()).replace(/%.*/, '');
+    await box.locator('[data-pf-view="type"]').click();
+    const then = await bonds();
     await box.locator('[data-ahead="0"]').click();
-    await expect(box.locator('.hero-value')).toHaveText(today);
+    await expect(box.locator('.pf-donut-centre strong')).toHaveText(today);
+    expect(then).toBeGreaterThan(await bonds());
+    await expect(box.locator('.pf-row.type')).toHaveCount(4);
+    const figures = await box.locator('.pf-row.type .pf-now strong').allInnerTexts();
+    expect(Math.abs(figures.reduce((a, x) => a + +x.replace(/[^0-9]/g, ''), 0) - +today.replace(/[^0-9]/g, ''))).toBeLessThan(5);
+    await box.locator('.pf-row[data-type="shares"]').click();
+    await expect(box.locator('.pf-row.acct').first()).toContainText('ISAs');
+    await box.locator('[data-pf-view="account"]').click();
+    await expect(box.locator('.pf-row[data-type="isa"]')).toHaveCount(1);
   });
 
   test('money set aside: shown on Home, checked in the yearly review', async ({ page }) => {
@@ -1556,10 +1569,8 @@ test.describe('Horizon app', () => {
     await page.locator('#reservesEdit .reserve-item').nth(1).locator('select[aria-label="For"]').selectOption('e-trips');
     await tab(page, 'present');
     const box = page.locator('#homePortfolio');
-    await expect(box.locator('#pfReserves .pf-res-row')).toHaveCount(2);
-    await expect(box.locator('#pfReserves')).toContainText('available until spent');
-    await expect(box.locator('#pfSum')).toContainText('free to use');
-    await box.locator('.pf-row.access.now .pf-class-btn').click();
+    await expect(box.locator('#pfReserves [data-reserve]')).toHaveCount(1);   // this year's trips are in “This year so far”
+    await box.locator('.pf-row[data-type="cash"] .pf-class-btn').click();
     await expect(box.locator('.pf-res-tag').first()).toContainText('Emergency fund');
     await expect(box.locator('.pf-res-tag').first()).toContainText('free');
     await tab(page, 'advice');
@@ -1669,7 +1680,7 @@ test.describe('Horizon app', () => {
     await download.saveAs(file);
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
     expect(data.scenarios).toHaveLength(2);
-    expect(Object.keys(data.settings).sort()).toEqual(['confidence', 'flowTable', 'flowView', 'inOutReal', 'inOutView', 'lastSaved', 'realDollars', 'ruleEquity', 'ruleKind', 'runs', 'seed', 'showTo', 'theme', 'todoDone']);
+    expect(Object.keys(data.settings).sort()).toEqual(['confidence', 'flowTable', 'flowView', 'inOutReal', 'inOutView', 'lastSaved', 'pfView', 'realDollars', 'ruleEquity', 'ruleKind', 'runs', 'seed', 'showTo', 'theme', 'todoDone', 'yearDates']);
     expect(data.settings.lastSaved).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     await expect(page.locator('#savedNote')).toContainText('Last saved to a file');
     await expect(page.locator('#view-home')).not.toContainText('Saved to a file');
@@ -1714,7 +1725,7 @@ test.describe('Horizon app', () => {
     await page.setInputFiles('#importFile', file);
     await settle(page);
     await openGroups(page);
-    await expect(page.locator('#homePortfolio .pf-row.single', { hasText: 'Property' })).toContainText('£320,000');
+    await expect(page.locator('#homePortfolio .pf-list')).toContainText('£320,000');
   });
 
   test('importing a broken file shows an error and keeps the plan', async ({ page }, info) => {
@@ -1727,7 +1738,7 @@ test.describe('Horizon app', () => {
     await expect.poll(() => messages.length).toBe(1);
     expect(messages[0]).toContain('Could not open');
     await openGroups(page);
-    await expect(page.locator('#homePortfolio .pf-row.single', { hasText: 'Property' })).toContainText('£320,000');
+    await expect(page.locator('#homePortfolio .pf-list')).toContainText('£320,000');
   });
 
   test('the inflation switch changes future amounts but not today', async ({ page }) => {
@@ -1973,7 +1984,7 @@ test.describe('fixes from the pretend-user tests', () => {
     await year.press('Control+a');
     await page.keyboard.type('2035', { delay: 30 });
     await expect(year).toHaveValue('2035');
-    await expect(page.locator('#sec-expenses [data-editing] .timing-year small')).toHaveText('Not paid in 2035 (from 1 Sept 2035): 2034 is the last year.');
+    await expect(page.locator('#sec-expenses [data-editing] .timing-year small')).toHaveText('Not paid in 2035: 2034 is the last year.');
     expect((await plan()).expenses[0].toYear).toBe(2035);
     // A defined benefit pension for someone whose pay has pot contributions: one click stops the double count.
     await go(page, 'finances/income');
@@ -2057,8 +2068,7 @@ test.describe('fixes from the pretend-user tests', () => {
     });
     await tab(page, 'present');   // the portfolio is on Present
     await page.click('#homePortfolio [data-ahead="5"]');
-    await page.click('#homePortfolio [data-access="now"] .pf-class-btn');
-    await page.click('#homePortfolio [data-type="isa"] .pf-toggle');
+    await page.click('#homePortfolio .pf-row[data-type="isa"] .pf-class-btn');
     const row = page.locator('#homePortfolio [data-to-open="isa:p2"]');
     await expect(row).toBeVisible();
     await expect(row).toContainText('Sam stocks & shares ISA');
@@ -2160,7 +2170,9 @@ test.describe('round 2 fixes', () => {
       H.refresh();
     });
     await expect(page.locator('[data-flow="sacrificed"]')).toContainText(/It only gets Alex to about £1\d\d,\d\d\d of income .*annual allowance caps/);
-    await expect(page.locator('#view-finances')).toContainText('the 30 hours of free childcare');
+    await page.getByRole('button', { name: 'More about: Above £100,000' }).click();
+    await expect(page.locator('#infoPop')).toContainText('the 30 hours of free childcare');
+    await page.keyboard.press('Escape');
     expect(problems).toEqual([]);
   });
 
@@ -2203,7 +2215,7 @@ test.describe('round 2 fixes', () => {
     await expect(page.locator('#scenBanner')).toContainText('You’re looking at the scenario “Base plan (copy)”');
     const name = page.locator('#sec-scenario input[aria-label="Scenario name"]');
     await name.fill('Retire later');
-    await expect(page.locator('#compareResults')).toContainText('compare with your main plan, Base plan');
+    await expect(page.locator('#compareResults')).toContainText('▲▼ compared with Base plan');
     await expect(page.locator('#compareResults tr[data-scenario] th strong', { hasText: 'Retire later' })).toHaveCount(1);
     await expect(page.locator('#compareResults tr', { hasText: 'Main plan' })).toContainText('Base plan');
     // The main plan's row has no Delete.
@@ -2770,7 +2782,7 @@ test.describe('the dossier', () => {
     await expect(doc.locator('.doc-year')).toHaveCount(years);
     await expect(doc.locator('.doc-skip')).toHaveCount(0);
     const first = doc.locator('.doc-year').first();
-    for (const part of ['Money coming in', 'What comes off first', 'Money going out', 'What is left, and where to put it', 'Pensions', 'Mortgage and loans', 'Where you should be on 31 Aug 2027']) await expect(first).toContainText(part);
+    for (const part of ['Money coming in', 'What comes off first', 'Money going out', 'What is left, and where to put it', 'Pensions', 'Mortgage and loans', 'Where you should be at the end of the year']) await expect(first).toContainText(part);
     await expect(first).toContainText('To do this year');
     await expect(first).toContainText(/a month comes in after tax and pension/);
     // The year someone stops work says so, and says what to draw instead.
@@ -2819,7 +2831,7 @@ test.describe('the dossier', () => {
     // A year is set in two columns, so the tables are no wider than their figures.
     expect(await first.locator('.doc-groups').evaluate(el => getComputedStyle(el).columnCount)).toBe('2');
     await expect(first.locator('.doc-glance svg circle')).toHaveCount(1);
-    await expect(first).toContainText('What you own on 31 Aug 2027, by kind');
+    await expect(first).toContainText('What you own at the end of the year, by kind');
     // On paper, the lines that say the same every year are printed on the first year only, so a year fits a sheet.
     await page.emulateMedia({ media: 'print' });
     await expect(first.locator('.doc-explain.rep').first()).toBeVisible();
@@ -2857,18 +2869,17 @@ test.describe('the dossier', () => {
     const doc = page.locator('#docBody');
     await expect(doc.locator('#doc-short .ways').first()).toContainText('What would get you there', { timeout: 20000 });
     const sheet = doc.locator('#doc-do');
-    // The example's figures are as at 1 September, so each of its years runs from then: said once, and on each year.
-    await expect(sheet.locator('.doc-box h3')).toHaveText(['Now', 'Before the tax year ends', /^Next year \(2027: from 1 Sept? 2027\)$/, /^2028 \(from 1 Sept? 2028\)$/, /^2029 /, /^2030 /, /^2031 /, 'Every year']);
+    // The example's figures are as at 1 September, so each of its years runs from then: said once, and on each year only if asked for.
+    await expect(sheet.locator('.doc-box h3')).toHaveText(['Now', 'Before the tax year ends', 'Next year (2027)', '2028', '2029', '2030', '2031', 'Every year']);
     // The four years after next are on the sheet too: what to set up, and what is different (the fix ending, the car).
     await expect(sheet.locator('.doc-box.later')).toHaveCount(4);
     await expect(sheet.locator('.doc-box.later').first()).toContainText('Mortgage: the fixed rate ends');
     await expect(sheet.locator('.doc-box.later').nth(1)).toContainText(/What is different that year:.*Replace car: about £[\d,]+/s);
     await expect(sheet.locator('h2')).toHaveText('What to do: now and the next five years');
     await expect(doc).toContainText(/Each year here starts on 1 Sept?\. Your figures are as at 1 Sept? 2026, so “2026” means 1 Sept? 2026 to 31 Aug 2027/);
-    await expect(doc.locator('#doc-2026 h2 small')).toContainText(/^1 Sept? 2026 to 31 Aug 2027 · /);
-    await expect(doc.locator('#doc-2026')).toContainText(/By 31 Aug 2027, net worth is about/);
-    await expect(doc.locator('#doc-2026 h3').last()).toHaveText('Where you should be on 31 Aug 2027');
-    await expect(doc.locator('#doc-2026')).toContainText('What you own on 31 Aug 2027, by kind');
+    await expect(doc.locator('#doc-2026 h2 small')).not.toContainText('Aug');
+    await expect(doc.locator('#doc-2026')).toContainText('By the end of the year, net worth is about');
+    await expect(doc.locator('#doc-2026 h3').last()).toHaveText('Where you should be at the end of the year');
     await expect(doc.locator('#doc-2027 .doc-box.todo')).toContainText('Change the standing orders in September.');
     // Amounts with a deadline are a month, and what that comes to by then: not a whole year's.
     await expect(sheet.locator('li', { hasText: 'use this year’s ISA allowance' })).toContainText(/The plan pays in about £[\d,]+ a month, so about £[\d,]+ more by then\./);

@@ -415,6 +415,14 @@
     end.setUTCDate(end.getUTCDate() - 1);
     return { from: `${y}-${md}`, to: end.toISOString().slice(0, 10) };
   };
+  // Its first and last day where the page writes them out: only if asked for. The year is said once,
+  // beside the figures' date ("My year runs September to September") and at the start of the year by year plan.
+  const yearDates = (date, t = 0) => (ws.settings.yearDates ? planYearSpan(date, t) : null);
+  // "September to September", or with the day when it does not start on the 1st.
+  const yearName = date => {
+    const d = new Date(`${date}T12:00:00`), m = d.toLocaleDateString('en-GB', d.getDate() === 1 ? { month: 'long' } : { day: 'numeric', month: 'long' });
+    return `${m} to ${m}`;
+  };
   // Every account's estimated value today (from the figures date, or a reading since).
   const estimateToday = () => model.est;
   const sinceText = days => (days <= 0 ? 'today' : days === 1 ? 'yesterday' : days < 60 ? `${days} days ago` : `${Math.round(days / 30.4)} months ago`);
@@ -434,14 +442,14 @@
     { key: 'debt', label: 'Mortgage & loans', color: '--s8' },
   ];
 
-  // Types whose accounts are shown on Home, and groups (available now, locked…) opened; all folded at first.
+  // Kinds of account opened in the portfolio, to show each one; all folded at first.
   const pfOpen = new Set();
-  const pfClassOpen = new Set();
 
   // ---- set aside for this year: a box for each holiday, the house and other costs that don't come
   //      every month, with what the plan has saved for it by today.
   const yearPots = () => Pots.yearPots(plan(), ws.setAside, today(), E);
   let potOpen = null;   // the box being edited: { id }, or { fresh: true } for a new one
+  let potForm = null;   // the form on the page for it
   const potSaved = () => { save(); renderPresent(); };
   // Keep one record (see pots.js); returns what puts things back.
   function putRecord(rec) {
@@ -456,14 +464,92 @@
   const potErr = () => h('p', { class: 'hint warn-hint', role: 'alert', hidden: true });
   const potMoney = input => h('div', { class: 'adorn has-pre' }, h('span', { class: 'pre' }, '£'), input);
 
+  // A yearly cost of the plan gets another name or amount; returns what puts it back (and then runs `back`).
+  function changeYearly(exp, label, amount, back) {
+    const was = [exp.name, exp.amount], res = plan().reserves.find(r => r.expenseId === exp.id);
+    if (res && res.name === exp.name) res.name = label;
+    exp.name = label; exp.amount = amount;
+    for (const r of ws.setAside) if (r.ref === exp.id) r.name = label;
+    return () => { const x = plan().expenses.find(q => q.id === exp.id); if (x) [x.name, x.amount] = was; if (res) { const q = plan().reserves.find(z => z.id === res.id); if (q) q.name = was[0]; } back(); renderPlan(); refresh(); };
+  }
+
+  // Change a cost shared out, all in one go: each holiday's name, budget, what it cost and whether it is done.
+  function potGroupForm(list) {
+    const ref = list[0].ref, item = list[0].item, exp = plan().expenses.find(e => e.id === ref);
+    const text = (label, value, extra = {}) => h('input', { type: 'text', 'aria-label': label, value, ...extra });
+    const cash = { inputmode: 'decimal', placeholder: '0' };
+    const year = exp && exp.freq === 'year' ? text('Budget for the year', plain(exp.amount), cash) : null;
+    const err = potErr(), fail = potFail(err);
+    const rows = [], body = h('div', { class: 'pg-rows' });
+    const addRow = b => {
+      const called = b ? (b.rest ? 'Not planned yet' : b.name) : 'New one';
+      const row = {
+        b,
+        name: b && b.rest ? null : text(`${called}: name`, b ? b.name : '', { maxlength: 60, placeholder: 'e.g. October break' }),
+        budget: b && b.rest ? null : text(`${called}: budget`, b ? plain(b.budget) : '', cash),
+        spent: text(`${called}: spent so far`, b && (b.spent || b.done) ? plain(b.spent) : '', cash),
+        done: h('input', { type: 'checkbox', checked: !!b && b.done, 'aria-label': `${called}: done` }),
+      };
+      row.el = h('div', { class: 'pg-row' }, row.name || h('span', {}, called), row.budget ? potMoney(row.budget) : h('span', {}), potMoney(row.spent),
+        h('label', { class: 'pot-done' }, row.done, 'Done'),
+        row.name ? h('button', { type: 'button', class: 'btn small ghost', 'aria-label': `Remove ${called}`, onclick: () => { rows.splice(rows.indexOf(row), 1); row.el.remove(); } }, 'Remove') : null);
+      rows.push(row);
+      body.append(row.el);
+      return row;
+    };
+    for (const b of list) if (b.part || b.spent > 0 || b.done) addRow(b);
+    return h('form', { class: 'pot-form', id: 'potEdit', novalidate: true, onsubmit: e => {
+      e.preventDefault();
+      const total = year ? parseAmount(year.value) : 0, next = [];
+      if (year && !(total > 0)) return fail('Type a budget for the year, in pounds.', year);
+      for (const x of rows) {
+        const label = x.name ? x.name.value.trim() : '', amount = x.budget ? parseAmount(x.budget.value) : 0;
+        if (!x.b && !label && !x.budget.value.trim() && !x.spent.value.trim()) continue;   // a new line left empty
+        if (x.name && !label) return fail('Give it a name.', x.name);
+        if (x.budget && !(amount > 0)) return fail(`Type a budget for ${label}, in pounds.`, x.budget);
+        if (x.done.checked && x.spent.value.trim() === '') return fail(`Type roughly what ${label || item} cost in all. If it cost nothing, type 0.`, x.spent);
+        next.push({ b: x.b, label, amount, spent: Math.max(0, parseAmount(x.spent.value) || 0), done: x.done.checked });
+      }
+      const before = ws.setAside, from = yearPots().from, kept = new Set(next.filter(x => x.b).map(x => x.b.id));
+      const gone = new Set(list.filter(b => b.part && !kept.has(b.id)).map(b => b.id));
+      ws.setAside = before.filter(r => !gone.has(r.id)).map(r => ({ ...r }));
+      for (const x of next) {
+        const own = x.b && (x.b.part ? ws.setAside.find(r => r.id === x.b.id) : ws.setAside.find(r => !r.label && r.ref === ref && r.on >= from));
+        if (own && own.label === x.label && own.amount === x.amount && own.spent === x.spent && own.done === x.done) continue;
+        putRecord({ ...(own || { id: E.uid(), ref }), name: item, label: x.label, amount: x.amount, spent: x.spent, done: x.done });
+      }
+      let undo = () => { ws.setAside = before; potSaved(); };
+      const moved = year && Math.abs(total - exp.amount) > 0.005;
+      if (moved) undo = changeYearly(exp, exp.name, total, undo);
+      potOpen = null;
+      if (moved) { renderPlan(); refresh(); } else potSaved();
+      // What was just finished, and where what is left of it goes.
+      const now = next.filter(x => x.done && !(x.b && x.b.done)), diff = now.reduce((a, x) => a + x.amount - x.spent, 0);
+      const to = yearPots().boxes.find(x => x.ref === ref && !x.done);
+      toast(now.length
+        ? `${now.map(x => x.label || item).join(' and ')} ${now.length > 1 ? 'are' : 'is'} done.${to && Math.abs(diff) >= 1 ? (diff > 0 ? ` The ${money(diff)} left over goes to ${to.name}.` : ` The ${money(-diff)} over budget comes off ${to.name}.`) : ''}`
+        : `${item}: saved.`, { label: 'Undo', run: undo });
+    } },
+      h('h3', {}, `Edit ${item}`),
+      year ? field('Budget for the year', potMoney(year)) : null,
+      h('div', { class: 'pg-row pg-top', 'aria-hidden': 'true' }, h('span', {}, 'What'), h('span', {}, 'Budget'), h('span', {}, 'Spent so far')),
+      body,
+      h('p', { class: 'hint' }, 'Rough totals are fine. What a finished one came in under goes to the next one.'),
+      err,
+      h('div', { class: 'pot-form-end' },
+        h('button', { type: 'submit', class: 'btn small primary' }, 'Save'),
+        h('button', { type: 'button', class: 'btn small', onclick: () => { potOpen = null; renderYearPots(); } }, 'Cancel'),
+        h('button', { type: 'button', class: 'btn small ghost', onclick: () => addRow(null).name.focus() }, '+ Add another')));
+  }
+
   // Change a box: its name and budget, a rough total of what it cost, and whether it is done.
   function potEditForm(b) {
     const p = plan();
-    const exp = !b.part && b.kind === 'yearly' ? p.expenses.find(e => e.id === b.ref) : null;
+    const exp = b.kind === 'yearly' ? p.expenses.find(e => e.id === b.ref) : null;
     const input = (label, value, extra = {}) => h('input', { type: 'text', 'aria-label': label, value, ...extra });
     const cash = { inputmode: 'decimal', placeholder: '0' };
-    const name = b.part || (exp && !b.rest) ? input('Name', b.name, { maxlength: 60 }) : null;
-    const budget = b.part ? input('Budget', plain(b.budget), cash) : exp && exp.freq === 'year' && !b.rest ? input('Budget', plain(exp.amount), cash) : null;
+    const name = exp ? input('Name', b.name, { maxlength: 60 }) : null;
+    const budget = exp && exp.freq === 'year' ? input('Budget', plain(exp.amount), cash) : null;
     const spent = input('Spent so far', b.spent || b.done ? plain(b.spent) : '', cash);
     const done = b.kind === 'saving' ? null : h('input', { type: 'checkbox', checked: b.done, 'aria-label': 'Done' });
     const err = potErr(), fail = potFail(err);
@@ -475,41 +561,25 @@
       if (budget && !(amount > 0)) return fail('Type a budget, in pounds.', budget);
       const paid = Math.max(0, parseAmount(spent.value) || 0), isDone = !!done && done.checked;
       if (isDone && spent.value.trim() === '') return fail('Type roughly what it cost in all. If it cost nothing, type 0.', spent);
-      const own = b.part ? ws.setAside.find(r => r.id === b.id) : ws.setAside.find(r => !r.label && r.ref === b.ref && r.on >= yearPots().from);
+      const own = ws.setAside.find(r => !r.label && r.ref === b.ref && r.on >= yearPots().from);
       let undo = () => {};
-      if (b.part || own || paid > 0 || isDone) undo = putRecord({ ...(own || { id: E.uid(), ref: b.ref }), name: exp && !b.part ? label : b.item, label: b.part ? label : '', amount: b.part ? amount : 0, spent: paid, done: isDone });
-      const planMoved = exp && !b.part && budget && (label !== exp.name || Math.abs(amount - exp.amount) > 0.005);
-      if (planMoved) {
-        const was = [exp.name, exp.amount], res = p.reserves.find(r => r.expenseId === exp.id), back = undo;
-        if (res && res.name === exp.name) res.name = label;
-        exp.name = label; exp.amount = amount;
-        for (const r of ws.setAside) if (r.ref === exp.id) r.name = label;
-        undo = () => { const x = plan().expenses.find(q => q.id === exp.id); if (x) [x.name, x.amount] = was; if (res) { const q = plan().reserves.find(z => z.id === res.id); if (q) q.name = was[0]; } back(); renderPlan(); refresh(); };
-      }
+      if (own || paid > 0 || isDone) undo = putRecord({ ...(own || { id: E.uid(), ref: b.ref }), name: exp ? label : b.item, label: '', amount: 0, spent: paid, done: isDone });
+      const planMoved = exp && budget && (label !== exp.name || Math.abs(amount - exp.amount) > 0.005);
+      if (planMoved) undo = changeYearly(exp, label, amount, undo);
       potOpen = null;
       if (planMoved) { renderPlan(); refresh(); } else potSaved();
-      const v = yearPots(), next = v.boxes.find(x => x.ref === b.ref && !x.done && x.id !== b.id), diff = b.budget - paid;
-      toast(isDone && !b.done
-        ? `${label} is done.${next && Math.abs(diff) >= 1 ? (diff > 0 ? ` The ${money(diff)} left over goes to ${next.name}.` : ` The ${money(-diff)} over its budget comes off ${next.name}.`) : ''}`
-        : `${label}: saved.`, { label: 'Undo', run: undo });
+      toast(isDone && !b.done ? `${label} is done.` : `${label}: saved.`, { label: 'Undo', run: undo });
     } },
       h('h3', {}, `Edit ${b.name}`),
       h('div', { class: 'fields' },
         name ? field('Name', name) : null,
-        budget ? field(b.part ? 'Budget' : 'Budget for the year', potMoney(budget)) : null,
+        budget ? field('Budget for the year', potMoney(budget)) : null,
         field(b.kind === 'saving' ? 'Spent from it this year' : 'Spent so far', potMoney(spent), b.kind === 'saving' ? 'A rough figure is fine.' : 'A rough total is fine: a deposit already paid, or all of it once it is done.')),
       done ? h('label', { class: 'pot-done' }, done, 'Done') : null,
       err,
       h('div', { class: 'pot-form-end' },
         h('button', { type: 'submit', class: 'btn small primary' }, 'Save'),
         h('button', { type: 'button', class: 'btn small', onclick: () => { potOpen = null; renderYearPots(); } }, 'Cancel'),
-        b.part ? h('button', { type: 'button', class: 'btn small ghost', onclick: () => {
-          const before = ws.setAside;
-          ws.setAside = before.filter(r => r.id !== b.id);
-          potOpen = null;
-          potSaved();
-          toast(`Removed ${b.name}.`, { label: 'Undo', run: () => { ws.setAside = before; potSaved(); } });
-        } }, 'Remove') : null,
         b.kind === 'saving' ? link('finances/saving', 'What is already put by, and where') : null,
         b.kind === 'saving' || b.kind === 'oneoff' ? link('finances/spending', 'Its cost and year') : null));
   }
@@ -567,32 +637,49 @@
     const v = yearPots();
     const open = f => { potOpen = f; renderYearPots(); const el = $('#presentYear .pot-form input'); if (el) { el.focus(); el.select(); } };
     const cur = potOpen && potOpen.id ? v.boxes.find(b => b.id === potOpen.id) : null;
+    // The page redraws when a new projection is ready: a form being filled in is kept as it is.
+    const typing = document.activeElement;
+    const formFor = () => (potForm && potForm.open === potOpen && potForm.plan === ws.activeId && potForm.el.isConnected ? potForm.el
+      : cur ? potEditForm(cur) : curGroup.length ? potGroupForm(curGroup) : potOpen && potOpen.fresh ? potAddForm() : null);
+    const curGroup = potOpen && potOpen.group ? v.boxes.filter(b => b.ref === potOpen.group) : [];
+    // Only what the figures don't already say.
     const noteOf = b => {
       const over = b.spent - b.budget;
-      return [b.done
-        ? `Done, ${over >= 1 ? `${money(over)} over its ${money(b.budget)}` : over <= -1 ? `${money(-over)} under its ${money(b.budget)}` : 'as planned'}`
-        : b.kind === 'saving' ? `saved, for ${b.dueYear}`
-          : `saved${Math.abs(b.carry) >= 1 ? `, with ${money(Math.abs(b.carry))} ${b.carry > 0 ? 'left over from' : 'taken by'} the last one` : ''}`,
-      !b.done && b.spent >= 0.5 ? h('span', {}, b.kind === 'saving' ? `${money(b.spent)} spent from it this year` : `${money(b.spent)} already paid`) : null];
+      return b.done
+        ? (over >= 1 ? `${money(over)} over` : over <= -1 ? `${money(-over)} under` : '')
+        : [b.kind === 'saving' ? `for ${b.dueYear}` : '',
+          Math.abs(b.carry) >= 1 ? `${b.carry > 0 ? '+' : '−'}${money(Math.abs(b.carry))} from the last one` : '',
+          b.spent >= 0.5 ? (b.kind === 'saving' ? `${money(b.spent)} spent from it this year` : `${money(b.spent)} already paid`) : ''].filter(Boolean).join(', ');
     };
+    const tick = b => (b.done ? h('span', { class: 'pot-tick', title: 'Done' }, icon('check'), h('span', { class: 'sr-only' }, 'Done')) : null);
     const pencil = (name, onclick) => h('button', { type: 'button', class: 'pot-ic', 'aria-label': `Edit ${name}`, title: 'Edit', onclick }, glyph('edit'));
     const barOf = (saved, of) => h('span', { class: 'pot-bar', role: 'img', 'aria-label': `${money(saved)} of ${money(of)}` }, h('i', { style: `width:${of > 0 ? Math.min(100, saved / of * 100).toFixed(1) : 0}%` }));
     const big = b => h('span', { class: 'pot-big' }, h('strong', {}, money(b.done ? b.spent : b.saved)), h('span', { class: 'pot-of' }, b.done ? ' spent' : ` of ${money(b.amount)}`));
     const edit = b => pencil(b.name, () => open(cur === b ? null : { id: b.id }));
     const cls = (base, b) => `${base}${b.done ? ' done' : ''}${cur === b ? ' on' : ''}`;
     const tile = b => h('div', { class: cls('pot', b), 'data-pot': b.id },
-      h('div', { class: 'pot-head' }, h('h3', {}, b.name), edit(b)),
-      big(b), b.done ? null : barOf(b.saved, b.amount), h('small', {}, noteOf(b)));
-    // A yearly cost shared out (Holidays): one box, a row for each.
+      h('div', { class: 'pot-head' }, h('h3', {}, b.name, tick(b)), edit(b)),
+      big(b), b.done ? null : barOf(b.saved, b.amount), small(b));
+    const small = b => { const t = noteOf(b); return t ? h('small', {}, t) : null; };
+    // A yearly cost shared out (Holidays): one box and one bar, with a dot where each one is paid for.
     const group = list => {
-      const sum = f => list.reduce((a, b) => a + f(b), 0), spent = sum(b => b.spent);
-      const all = { saved: sum(b => b.saved), amount: sum(b => (b.done ? b.spent : b.amount)) };
-      return h('div', { class: 'pot pot-group', 'data-pots': list[0].ref },
-      h('div', { class: 'pot-all' }, h('h3', {}, list[0].item), big(all), h('small', {}, `saved in all${spent >= 0.5 ? `, ${money(spent)} of it spent` : ''}`)),
-      h('ul', {}, list.map(b => h('li', { class: cls('pot-row', b), 'data-pot': b.id },
-        h('div', { class: 'pot-name' }, h('h4', {}, b.rest ? 'Not planned yet' : b.name), h('small', {}, noteOf(b))),
-        h('div', { class: 'pot-sum' }, big(b), b.done ? null : barOf(b.saved, b.amount)),
-        edit(b)))));
+      const sum = f => list.reduce((a, b) => a + f(b), 0), costOf = b => (b.done ? b.spent : b.amount);
+      const saved = sum(b => b.saved), amount = sum(costOf), nameOf = b => (b.rest ? 'Not planned yet' : b.name);
+      let upTo = 0;
+      const dots = list.map(b => {
+        upTo += costOf(b);
+        const full = b.done || saved >= upTo - 0.5;
+        return h('i', { class: `pot-dot${full ? ' full' : ''}`, title: `${nameOf(b)}: ${money(costOf(b))}`, style: `left:${amount > 0 ? Math.min(100, upTo / amount * 100).toFixed(1) : 0}%` });
+      });
+      return h('div', { class: `pot pot-group${curGroup.some(b => list.includes(b)) ? ' on' : ''}`, 'data-pots': list[0].ref },
+        h('div', { class: 'pot-head' }, h('h3', {}, list[0].item),
+          pencil(list[0].item, () => open(curGroup.length && curGroup[0].ref === list[0].ref ? null : { group: list[0].ref }))),
+        h('div', { class: 'pot-all' }, big({ saved, amount })),
+        h('div', { class: 'pot-track' }, barOf(saved, amount), dots),
+        h('ul', { class: 'pot-rows' }, list.map(b => h('li', { class: cls('pot-row', b), 'data-pot': b.id },
+          h('h4', {}, nameOf(b), tick(b)),
+          h('span', { class: 'pot-big' }, h('strong', {}, money(b.done ? b.spent : b.saved)), b.done ? h('span', { class: 'sr-only' }, ' spent') : h('span', { class: 'pot-of' }, ` of ${money(b.amount)}`)),
+          small(b)))));
     };
     const tiles = [];
     for (const b of v.boxes) {
@@ -601,32 +688,35 @@
       else if (all[0] === b) tiles.push(group(all));
     }
     // What went into ISAs and came off the mortgage this plan year, on the plan.
-    const far = Pots.soFar(plan(), model.proj, today(), E), since = fmtDate(v.from);
+    const flowIsa = Sankey.flows(plan(), model.proj, E, { now: true });
+    const isaEach = (flowIsa.totals.split.find(x => x.id === 'isa') || flowIsa.nodes.find(n => n.id === 'sv-isa') || {}).each;
+    const far = Pots.soFar(plan(), model.proj, today(), E), since = ws.settings.yearDates && planYearSpan(asOf()) ? fmtDate(v.from) : '';
     const own = (id, name, x, note, route) => (x && x.year >= 0.5 ? h('div', { class: 'pot', 'data-far': id },
       h('div', { class: 'pot-head' }, h('h3', {}, name), pencil(name, () => navigate(route))),
-      big({ saved: x.saved, amount: x.year }), x.pots && x.pots.length ? splitBar(x) : barOf(x.saved, x.year), h('small', {}, note)) : null);
+      big({ saved: x.saved, amount: x.year }), x.pots && x.pots.length ? splitBar(x) : barOf(x.saved, x.year), note ? h('small', {}, note) : null) : null);
     // ISAs hold two kinds of money: saving to keep invested, and money only kept there until a cost comes up.
     const heldOf = x => x.pots.reduce((a, q) => a + q.value, 0);
     const splitBar = x => {
       const held = heldOf(x), wide = v => `width:${Math.min(100, v / x.year * 100).toFixed(1)}%`;
       const line = (cls, label, v) => h('li', {}, h('i', { class: cls, 'aria-hidden': 'true' }), h('span', {}, label), h('strong', {}, money(v)));
       return [h('span', { class: 'pot-bar two', role: 'img', 'aria-label': `${money(x.saved)} of ${money(x.year)}: ${money(x.saved - held)} saving, ${money(held)} kept for later costs` }, h('i', { style: wide(x.saved - held) }), h('i', { class: 'held', style: wide(held) })),
-        h('ul', { class: 'pot-split' }, line('pot-key', 'Saving', x.saved - held), x.pots.map(q => line('pot-key held', `Kept for ${q.name}`, q.value)))];
+        h('ul', { class: 'pot-split' }, line('pot-key', 'Saving', x.saved - held), h('li', { title: x.pots.map(q => `${q.name}: ${money(q.value)}`).join(', ') }, h('i', { class: 'pot-key held', 'aria-hidden': 'true' }), h('span', {}, 'Set aside'), h('strong', {}, money(held))))];
     };
     tiles.push(
-      own('isa', 'Into ISAs', far.isa, `paid in since ${since}`, 'finances/saving'),
-      own('debt', debtWord() === 'mortgage' ? 'Mortgage paid off' : 'Loans paid off', far.debt, [`since ${since}, not counting interest`, far.debt ? h('span', {}, `${money(far.debt.left)} still to pay`) : null], 'finances/portfolio'));
-    const shown = tiles.filter(Boolean);
+      own('isa', 'Into ISAs', far.isa, isaEach ? `${money(isaEach / 12)} a month each` : '', 'finances/saving'),
+      own('debt', debtWord() === 'mortgage' ? 'Mortgage paid off' : 'Loans paid off', far.debt, far.debt ? `${money(far.debt.left)} still to pay` : '', 'finances/portfolio'));
+    const shown = tiles.filter(Boolean), form = formFor();
+    potForm = form ? { open: potOpen, plan: ws.activeId, el: form } : null;
     setKids(box,
       h('div', { class: 'pot-top' },
-        h('h2', { id: 'yearTitle' }, 'This year so far'),
-        h('p', { class: 'sub' }, shown.length ? 'What you should have put aside and paid off by today, on your plan.' : 'Nothing here yet. Add a holiday, Christmas or the car, and see how much is saved for it.'),
+        h('h2', { id: 'yearTitle' }, 'This year so far', since ? h('small', {}, `since ${since}`) : null),
+        shown.length ? null : h('p', { class: 'sub' }, 'Nothing here yet.'),
         h('button', { type: 'button', class: 'btn small', id: 'potAdd', 'aria-expanded': String(!!(potOpen && potOpen.fresh)), onclick: () => open({ fresh: true }) }, '+ Something to save for')),
       shown.length ? h('div', { class: 'pots' }, shown) : null,
       v.over.map(o => h('p', { class: 'hint warn-hint' }, `Your ${o.name.toLowerCase()} add up to ${money(o.by)} more than the ${money(o.amount)} the plan has for them this year. `,
         h('button', { type: 'button', class: 'linkish', onclick: () => navigate('finances/spending') }, 'Change the yearly amount'))),
-      cur ? potEditForm(cur) : null,
-      potOpen && potOpen.fresh ? potAddForm() : null);
+      form);
+    if (typing && form && form.contains(typing)) typing.focus();
   }
 
   // How far ahead the portfolio on Home looks: 0 = today, or a number of years ('retire' = when
@@ -642,26 +732,29 @@
   const accountName = id => (plan().accounts.find(a => a.id === id) || {}).name || '';
   function reserveText(r) {
     const where = accountName(r.accountId) ? `In ${accountName(r.accountId)}` : 'No account chosen';
-    if (r.kind === 'emergency') return `${where}; rises with prices. Only for the unexpected: not to spend or invest.`;
+    if (r.kind === 'emergency') return `${where}, only for the unexpected`;
     if (r.kind === 'saving') return r.dueYear
-      ? `${where}: ${money(r.amount)} of the ${money(r.target)} due in ${r.dueYear}, building up by about ${money(r.perYear)} a year. Already spoken for, so not counted in net worth.`
+      ? `${where}: ${money(r.amount)} of ${money(r.target)} by ${r.dueYear}`
       : `${where}. No planned cost with this name ahead.`;
-    return `${where}: ${money(r.yearly)} for ${r.year}${r.left ? ` plus ${money(r.left)} kept from last year` : ''}, counted as spent, so not in net worth. The review asks what is left.`;
+    return `${where}: ${money(r.yearly)} for ${r.year}${r.left ? ` plus ${money(r.left)} kept from last year` : ''}`;
   }
-  function reservesPanel(list, when, short = 0) {
-    const held = list.reduce((acc, r) => acc + r.held, 0) - short;
-    // Recorded as spent since the figures date: a yearly budget shows what is left of it.
-    const used = r => { const own = when === 'today' && plan().reserves.find(x => x.id === r.id); return own && r.kind !== 'emergency' ? Pots.recorded(own, ws.setAside, yearPots().from, today()).spent : 0; };
-    const usedText = r => (used(r) >= 0.5 ? ` ${money(used(r))} spent so far this year.` : '');
-    const tag = r => (r.kind === 'budget' ? 'available until spent · not in net worth' : r.kind === 'saving' ? 'spoken for · not in net worth' : 'keep · counts in net worth');
+  // What is held for something. A yearly budget is here only for
+  // what was kept from last year: this year's money is in “This year so far”.
+  function reservesPanel(list, when, short) {
+    const kept = r => {
+      if (r.kind !== 'budget') return r.held;
+      const own = when === 'today' && plan().reserves.find(x => x.id === r.id);
+      return Math.max(0, r.held - (own ? Pots.recorded(own, ws.setAside, yearPots().from, today()).spent : 0));
+    };
+    const rows = list.filter(r => r.held >= 0.5);
+    if (!rows.length) return null;
+    const held = rows.reduce((acc, r) => acc + r.held, 0) - short;
+    const line = r => [accountName(r.accountId) || 'No account chosen', r.kind === 'saving' && r.target ? `for ${r.dueYear}, of ${money(r.target)}` : r.kind === 'budget' ? 'kept from last year' : ''].filter(Boolean).join(' · ');
     return h('div', { class: 'pf-reserves', id: 'pfReserves' },
-      h('div', { class: 'pf-res-head' }, h('h3', {}, 'Set aside'), h('span', { class: 'muted' }, `${money(held)} held ${when}${short >= 0.5 ? ` · ${money(short)} still to put aside` : ''}`)),
-      list.map(r => h('div', { class: `pf-res-row ${r.kind}`, 'data-reserve': r.id },
-        h('span', { class: 'pf-res-name' }, h('span', {}, h('strong', {}, r.name), h('span', { class: `pf-res-kind ${r.kind}` }, tag(r))), h('small', {}, reserveText(r), usedText(r))),
-        h('span', { class: 'pf-res-val' }, h('strong', {}, money(r.kind === 'budget' ? Math.max(0, r.amount - used(r)) : r.amount)),
-          r.kind === 'saving' && r.target ? h('span', { class: 'pf-res-bar', role: 'img', 'aria-label': `${Math.round((r.amount / r.target) * 100)}% of ${money(r.target)}` },
-            h('i', { style: `width:${Math.min(100, (r.amount / r.target) * 100).toFixed(1)}%` })) : null))),
-      h('button', { type: 'button', class: 'linkish', onclick: () => navigate('finances/saving') }, 'Change what is set aside'));
+      h('div', { class: 'pf-res-head' }, h('h3', {}, 'Set aside'), short >= 0.5 ? h('span', { class: 'muted' }, `${money(short)} still to put aside`) : null, h('strong', {}, money(held)),
+        h('button', { type: 'button', class: 'pot-ic', 'aria-label': 'Edit what is set aside', title: 'Edit', onclick: () => navigate('finances/saving') }, glyph('edit'))),
+      rows.map(r => h('div', { class: `pf-res-row ${r.kind}`, 'data-reserve': r.id },
+        h('span', { class: 'pf-res-name' }, h('span', {}, r.name), h('small', {}, line(r))), h('span', { class: 'pf-res-val' }, money(kept(r))))));
   }
 
   function renderPortfolio() {
@@ -702,83 +795,89 @@
       + missingOf(est.missing, key).reduce((acc, m) => acc + m.value, 0);
     const typeWas = key => p.accounts.filter(a => a.type === key && !a.excluded && !notYet(a, now.years)).reduce((acc, a) => acc + baseOf(a), 0)
       + (ahead ? missingOf(now.missing, key).reduce((acc, m) => acc + m.value, 0) : 0);
-    const classes = accessClasses(ahead)
-      .map(c => ({ ...c, groups: c.types.map(k => PF_GROUPS.find(g => g.key === k)).filter(g => typeTotal(g.key) > 0.5 || p.accounts.some(a => a.type === g.key)) }))
-      .filter(c => c.groups.length);
-    const classTotal = c => c.groups.reduce((x, g) => x + typeTotal(g.key), 0);
-    const totalAssets = classes.filter(c => c.key !== 'owed').reduce((acc, c) => acc + classTotal(c), 0);
-    const avail = classes.find(c => c.key === 'now');
-    const owed = classes.find(c => c.key === 'owed');
-    const totalOwed = owed ? classTotal(owed) : 0;
-    const ring = portfolioDonut(classes.filter(c => c.key !== 'owed').map(c => c.groups.map(g => ({ key: g.key, label: g.label, color: g.color, value: typeTotal(g.key), group: c.label }))),
-      totalAssets, key => {
-        const c = classes.find(x => x.types.includes(key));
-        const many = p.accounts.filter(a => a.type === key).length > 1;
-        const shown = c && pfClassOpen.has(c.key) && (!many || pfOpen.has(key));
-        if (shown) { if (many) pfOpen.delete(key); else pfClassOpen.delete(c.key); }
-        else { if (c) pfClassOpen.add(c.key); if (many) pfOpen.add(key); }
-        renderPortfolio();
+    // The donut's slices, and the list beside it as its key: a row for each colour, adding up to the
+    // net worth in the middle. Property is what is left of it after the mortgage; money put by for a
+    // later cost is not counted, and its row says so. Loans besides the mortgage are a row of their own.
+    const isMort = a => a.type === 'debt' && !a.excluded && E.isMortgage(p, a);
+    const homes = typeTotal('property') > 0.5 || p.accounts.some(a => a.type === 'property' && !a.excluded && !later(a));
+    const other = a => a.type === 'debt' && !a.excluded && !(homes && isMort(a));
+    const sumOf = (test, of) => p.accounts.filter(test).reduce((acc, a) => acc + Math.max(0, of(a) || 0), 0);
+    const loans = sumOf(other, a => est.byId[a.id]), loansWas = sumOf(other, baseOf);
+    const mortgage = Math.max(0, typeTotal('debt') - loans), mortgageWas = Math.max(0, typeWas('debt') - loansWas);
+    const putBy = (key, list) => list.filter(r => r.kind !== 'emergency' && r.held >= 0.5 && (p.accounts.find(a => a.id === r.accountId) || {}).type === key);
+    const heldOf = list => list.reduce((acc, r) => acc + r.held, 0);
+    const resWas = E.reservesAt(p, ahead ? now.years || 0 : 0);
+    // Bonds and gilts held inside an ISA are in the ISA row: the ISA is the account.
+    const inRow = (a, key) => (a.type === 'bonds' && a.inIsa ? 'isa' : a.type) === key;
+    const giltsIsa = sumOf(a => a.type === 'bonds' && a.inIsa && !a.excluded, a => est.byId[a.id]), giltsIsaWas = sumOf(a => a.type === 'bonds' && a.inIsa && !a.excluded, baseOf);
+    const moved = { isa: 1, bonds: -1 };
+    const byAccount = ['cash', 'isa', 'gia', 'bonds', 'pension', 'lisa', 'property', 'asset'].map(k => PF_GROUPS.find(g => g.key === k))
+      .filter(g => typeTotal(g.key) + (moved[g.key] || 0) * giltsIsa > 0.5 || p.accounts.some(a => inRow(a, g.key)))
+      .map(g => {
+        const home = g.key === 'property' && mortgage >= 0.5, kept = putBy(g.key, res);
+        // Held directly: nothing but gilts is called that (bonds inside an ISA or pension are in their rows).
+        if (g.key === 'bonds' && p.accounts.filter(a => inRow(a, 'bonds')).every(a => /\bgilts?\b/i.test(a.name))) g = { ...g, label: 'Gilts' };
+        return { ...g, value: typeTotal(g.key) - (g.key === 'property' ? mortgage : 0) - heldOf(kept) + (moved[g.key] || 0) * giltsIsa,
+          was: typeWas(g.key) - (g.key === 'property' ? mortgageWas : 0) - heldOf(putBy(g.key, resWas)) + (moved[g.key] || 0) * giltsIsaWas,
+          name: home ? `${g.label}, less the mortgage` : g.label,
+          note: home ? `${money(typeTotal(g.key))}, less ${money(mortgage)} owed` : kept.length ? `plus ${money(heldOf(kept))} set aside` : accessNote(g.key, ahead) };
       });
-    // Accounts under their type, and types under when the money can be used.
+    if (loans >= 0.5 || p.accounts.some(other)) byAccount.push({ ...PF_GROUPS.find(g => g.key === 'debt'), label: 'Loans', name: 'Loans', value: -loans, was: -loansWas, note: '' });
+    // The same money by what it is in: ISAs, pensions and general accounts are split between shares
+    // and bonds in the mix the plan uses that year; bonds and gilts held directly are bonds.
+    const byKind = () => {
+      const mixed = byAccount.filter(t => ['isa', 'gia', 'pension', 'lisa'].includes(t.key)), row = k => byAccount.find(t => t.key === k);
+      const wNow = E.stockWeight(p, Math.floor(est.years || 0)), wWas = E.stockWeight(p, Math.floor(ahead ? now.years || 0 : 0));
+      const part = (t, now, was) => ({ label: t.label, value: (t.value - (t.key === 'isa' ? giltsIsa : 0)) * now, was: (t.was - (t.key === 'isa' ? giltsIsaWas : 0)) * was });
+      const kind = (key, label, color, parts) => {
+        const value = parts.reduce((acc, x) => acc + x.value, 0), was = parts.reduce((acc, x) => acc + x.was, 0);
+        return { key, label, name: label, color, value, was, parts: parts.filter(x => Math.abs(x.value) >= 0.5 || Math.abs(x.was) >= 0.5), note: '' };
+      };
+      const shares = kind('shares', 'Shares', '--s7', mixed.map(t => part(t, wNow, wWas)));
+      const bonds = kind('allbonds', 'Bonds', '--s5', [...mixed.map(t => part(t, 1 - wNow, 1 - wWas)), { label: 'Gilts and bonds in ISAs', value: giltsIsa, was: giltsIsaWas }, ...(row('bonds') ? [part(row('bonds'), 1, 1)] : [])]);
+      const both = shares.value + bonds.value;
+      for (const x of [shares, bonds]) if (both >= 0.5) x.note = `${Math.round(x.value / both * 100)}% of what is invested`;
+      return [shares, bonds, row('cash'), row('property'), row('asset'), row('debt')].filter(x => x && (!x.parts || x.parts.length));
+    };
+    const types = ws.settings.pfView === 'type' ? byKind() : byAccount;
+    const toggleType = key => { if (pfOpen.has(key)) pfOpen.delete(key); else pfOpen.add(key); renderPortfolio(); };
+    const ring = portfolioDonut(types.filter(t => t.key !== 'debt').map(t => ({ key: t.key, label: t.name, color: t.color, value: t.value })),
+      { value: est.netWorth, label: ahead ? `Net worth in ${aheadYear}` : 'Net worth',
+        change: ahead ? est.netWorth - now.netWorth : delta, since: ahead ? `${money(est.netWorth / deflate)} in today’s money` : delta == null ? 'Updated today' : 'since your last update' }, toggleType);
     const owner = a => (a.owner === 'joint' ? 'Joint' : (people()[E.personIndex(p, a.owner)] || {}).name || '');
-    const signed = (v, debtish) => `${debtish && v >= 0.5 ? '−' : ''}${money(v)}`;
+    const signed = (v, debtish) => `${(debtish && v >= 0.5) || v <= -0.5 ? '−' : ''}${money(Math.abs(v))}`;
     const changeTag = (change, debtish) => (Math.abs(change) >= 1 ? h('small', { class: (change > 0) !== debtish ? 'pos' : 'neg' }, `${change > 0 ? '+' : '−'}${money(Math.abs(change))}`) : null);
     const updated = r => (r ? h('span', { class: 'src updated', title: `You entered ${money(r.value)} on ${fmtDate(r.date)}${r.date < today() ? '; moved on since as the plan expects' : ''}.` }, glyph('good'), r.date === today() ? 'Updated today' : `Updated ${fmtDate(r.date)}`) : null);
-    // `only`: the one kind of account in its section (Property, say): its accounts show as soon as
-    // the section opens, with no second row to open.
-    const typeRows = (g, only) => {
-      const debtish = g.key === 'debt';
-      const accounts = p.accounts.filter(a => a.type === g.key);
+    // The accounts of one type, shown when its row is open; the mortgage is with the property.
+    const accountRows = t => {
+      if (t.parts) return t.parts.map(x => h('div', { class: 'pf-row acct', role: 'row' }, h('span', { class: 'pf-name', role: 'cell' }, h('span', {}, x.label)),
+        h('span', { class: 'pf-was', role: 'cell' }, signed(x.was)), h('span', { class: 'pf-now', role: 'cell' }, signed(x.value))));
+      const accounts = p.accounts.filter(a => inRow(a, t.key) || (t.key === 'property' && a.type === 'debt' && !other(a) && homes)).filter(a => t.key !== 'debt' || other(a) || a.excluded);
       // Money for an ISA or general account someone has yet to open: shown under their name.
-      const toOpen = missingOf(est.missing, g.key).filter(m => m.owner);
+      const toOpen = missingOf(est.missing, t.key).filter(m => m.owner);
       const openWas = m => (ahead ? (todayEst.missing.find(x => x.type === m.type && x.owner === m.owner) || { value: 0 }).value : 0);
-      const was = typeWas(g.key), now = typeTotal(g.key);
-      // A type with one account is a single row: the type, with the account named under it.
-      if (accounts.length === 1 && !toOpen.length) {
-        const a = accounts[0];
-        return h('div', { class: `pf-row group single${a.excluded ? ' excluded' : ''}`, role: 'row', 'data-account': a.id, 'data-type': g.key, style: `--item-color:${cssVar(g.color)}` },
-          h('span', { class: 'pf-name', role: 'cell' }, h('i', { class: 'key square', style: `--key:${cssVar(g.color)}` }),
-            h('span', { class: 'pf-two' }, h('span', {}, h('strong', {}, g.label), updated(est.reading[a.id])),
-              h('small', {}, [a.name, owner(a), a.excluded ? 'not counted' : '', later(a) ? `buying in ${a.buyYear}: not counted yet` : ''].filter(Boolean).join(' · '), resTag(a)))),
-          h('span', { class: 'pf-was', role: 'cell' }, signed(baseOf(a), debtish)),
-          h('span', { class: 'pf-now', role: 'cell' }, h('strong', {}, signed(est.byId[a.id], debtish)), changeTag(est.byId[a.id] - baseOf(a), debtish)));
-      }
-      const rows = accounts.length + toOpen.length;
-      only = only && rows > 0;
-      const open = only || pfOpen.has(g.key);
-      const nUpdated = accounts.filter(a => est.reading[a.id]).length;
-      const toggle = () => { if (open) pfOpen.delete(g.key); else pfOpen.add(g.key); renderPortfolio(); };
       return [
-        only ? null : h('div', { class: `pf-row group${open ? ' open' : ''}`, role: 'row', 'data-type': g.key, style: `--item-color:${cssVar(g.color)}` },
-          h('span', { class: 'pf-name', role: 'cell' }, h('i', { class: 'key square', style: `--key:${cssVar(g.color)}` }), h('strong', {}, g.label),
-            rows
-              ? h('button', { type: 'button', class: 'pf-toggle', 'aria-expanded': String(open), 'aria-label': `${open ? 'Hide' : 'Show'} the ${rows} ${g.label} accounts`, onclick: toggle },
-                accounts.length ? `${rows} accounts` : `${rows} to open`, h('span', { class: 'chev', 'aria-hidden': 'true' }, '▸'))
-              : h('small', { class: 'muted' }, 'expected; no account yet'),
-            nUpdated ? h('span', { class: 'src updated' }, glyph('good'), `${nUpdated} updated`) : null),
-          h('span', { class: 'pf-was', role: 'cell' }, signed(was, debtish)),
-          h('span', { class: 'pf-now', role: 'cell' }, h('strong', {}, signed(now, debtish)), changeTag(now - was, debtish))),
         accounts.map(a => {
-          const v = est.byId[a.id];
-          const r = est.reading[a.id];
-          return h('div', { class: `pf-row acct${a.excluded ? ' excluded' : ''}`, role: 'row', 'data-account': a.id, hidden: !open },
-            h('span', { class: 'pf-name', role: 'cell' }, h('span', {}, a.name, updated(r)),
+          const v = est.byId[a.id], debtish = a.type === 'debt';
+          return h('div', { class: `pf-row acct${a.excluded ? ' excluded' : ''}`, role: 'row', 'data-account': a.id },
+            h('span', { class: 'pf-name', role: 'cell' }, h('span', {}, a.name, updated(est.reading[a.id])),
               h('small', {}, [owner(a), a.excluded ? 'not counted' : '', later(a) ? `buying in ${a.buyYear}: not counted yet` : ''].filter(Boolean).join(' · '), resTag(a))),
             h('span', { class: 'pf-was', role: 'cell' }, signed(baseOf(a), debtish)),
             h('span', { class: 'pf-now', role: 'cell' }, signed(v, debtish), changeTag(v - baseOf(a), debtish)));
         }),
         toOpen.map(m => {
           const who = people().find(x => x.id === m.owner);
-          return h('div', { class: 'pf-row acct to-open', role: 'row', 'data-to-open': `${m.type}:${m.owner}`, hidden: !open },
+          return h('div', { class: 'pf-row acct to-open', role: 'row', 'data-to-open': `${m.type}:${m.owner}` },
             h('span', { class: 'pf-name', role: 'cell' }, h('span', {}, `${who ? who.name : ''} ${m.type === 'isa' ? 'stocks & shares ISA' : 'general investment account'}`),
-              h('small', {}, m.type === 'isa' ? 'Not opened yet: the plan uses this person’s own ISA allowance' : 'Not opened yet: the plan puts money here once the ISAs are full')),
+              h('small', {}, 'Not opened yet')),
             h('span', { class: 'pf-was', role: 'cell' }, money(openWas(m))),
             h('span', { class: 'pf-now', role: 'cell' }, money(m.value), changeTag(m.value - openWas(m), false)));
         }),
+        t.key === 'pension' ? dbRows() : null,
       ];
     };
-    // Defined benefit pensions (USS, say) are an income for life, not a pot: shown under “Locked
-    // away” for what is built up (a year, with the lump sum), but not counted in net worth.
+    // Defined benefit pensions (USS, say) are an income for life, not a pot: shown under Pensions
+    // for what is built up (a year, with the lump sum), but not counted in net worth.
     const dbRows = () => p.income.filter(i => i.kind === 'dbpension' && i.amount + i.dbAccrual > 0).map(i => {
       const x = people().find(q => q.id === i.owner) || people()[0];
       const at = date => {
@@ -797,38 +896,36 @@
         h('span', { class: 'pf-now', role: 'cell' }, h('strong', {}, `${money(nowV)} a year`), h('small', { class: 'muted' }, lump(nowV))));
     });
     const est0AsOf = p.asOf || today();
-    const list = h('div', { class: 'pf-list', role: 'table', 'aria-label': ahead ? `Accounts by when the money can be used, expected in ${aheadYear}` : 'Accounts by when the money can be used, estimated today' },
-      h('div', { class: 'pf-row head', role: 'row' }, h('span', { role: 'columnheader' }, 'Account'),
+    const list = h('div', { class: 'pf-list', role: 'table', 'aria-label': ahead ? `What the net worth is made of, expected in ${aheadYear}` : 'What the net worth is made of, estimated today' },
+      h('div', { class: 'pf-row head', role: 'row' }, h('span', { role: 'columnheader' }, ws.settings.pfView === 'type' ? 'Type' : 'Account'),
         h('span', { role: 'columnheader' }, ahead ? 'Today' : `On ${fmtDate(est.asOf)}`),
         h('span', { role: 'columnheader' }, ahead ? `In ${aheadYear} (expected)` : daysSince(est.asOf) <= 0 ? 'Today' : 'Today (estimated)')),
-      classes.map(c => {
-        const owed = c.key === 'owed';
-        const now = classTotal(c), was = c.groups.reduce((x, g) => x + typeWas(g.key), 0);
-        const open = pfClassOpen.has(c.key);
-        const toggle = () => { if (open) pfClassOpen.delete(c.key); else pfClassOpen.add(c.key); renderPortfolio(); };
+      types.map(t => {
+        const open = pfOpen.has(t.key), nUpdated = p.accounts.filter(a => inRow(a, t.key) && est.reading[a.id]).length;
         return [
-          h('div', { class: `pf-row access ${c.key}${open ? ' open' : ''}`, role: 'row', 'data-access': c.key, 'data-types': c.groups.map(g => g.key).join(' '), onclick: toggle },
-            h('span', { class: 'pf-name', role: 'cell' }, h('button', { type: 'button', class: 'pf-class-btn', 'aria-expanded': String(open), 'aria-label': `${open ? 'Hide' : 'Show'} ${c.label}`, onclick: e => { e.stopPropagation(); toggle(); } },
-              h('span', { class: 'chev', 'aria-hidden': 'true' }, '▸')), h('span', { class: 'pf-two' }, h('strong', {}, c.label), h('small', {}, c.note))),
-            h('span', { class: 'pf-was', role: 'cell' }, signed(was, owed)),
-            h('span', { class: 'pf-now', role: 'cell' }, h('strong', {}, signed(now, owed)),
-              !owed && totalAssets > 0 ? h('small', { class: 'muted' }, `${Math.round((now / totalAssets) * 100)}% of what you own`) : null)),
-          open ? c.groups.map(g => typeRows(g, c.groups.length === 1)) : null,
-          open && c.key === 'locked' ? dbRows() : null,
+          h('div', { class: `pf-row type${open ? ' open' : ''}`, role: 'row', 'data-type': t.key, onclick: () => toggleType(t.key) },
+            h('span', { class: 'pf-name', role: 'cell' }, h('button', { type: 'button', class: 'pf-class-btn', 'aria-expanded': String(open), 'aria-label': `${open ? 'Hide' : 'Show'} ${t.label}`, onclick: e => { e.stopPropagation(); toggleType(t.key); } },
+              h('span', { class: 'chev', 'aria-hidden': 'true' }, '▸')), h('i', { class: 'key square', style: `--key:${cssVar(t.color)}` }),
+            h('span', { class: 'pf-two' }, h('span', {}, h('strong', {}, t.label), nUpdated ? h('span', { class: 'src updated' }, glyph('good'), `${nUpdated} updated`) : null), t.note ? h('small', {}, t.note) : null)),
+            h('span', { class: 'pf-was', role: 'cell' }, signed(t.was)),
+            h('span', { class: 'pf-now', role: 'cell' }, h('strong', {}, signed(t.value)))),
+          open ? accountRows(t) : null,
         ];
       }));
     const readings = ahead ? 0 : Object.keys(est.reading).length;
-    const days = daysSince(est.asOf);
     // Today, or a number of years ahead.
     const N = model.proj.pre.N;
     const firstRet = Math.min(...people().map(x => x.retireAge - x.age).filter(v => v > 0));
-    const picks = [[0, 'Today'], [5, '5 years'], [10, '10 years'], [15, '15 years'], [20, '20 years']].filter(([v]) => v < N)
-      .concat(Number.isFinite(firstRet) && firstRet < N ? [['retire', 'Retirement']] : []);
+    const picks = [[0, 'Today'], [5, '5 years'], [10, '10 years'], [15, '15 years'], [20, '20 years']].filter(([v]) => v < N);
+    // Retirement goes where it falls among them.
+    if (Number.isFinite(firstRet) && firstRet < N) { const at = picks.findIndex(([v]) => v > firstRet); picks.splice(at < 0 ? picks.length : at, 0, ['retire', 'Retirement']); }
     const picker = h('div', { class: 'seg mini pf-ahead', role: 'group', 'aria-label': 'Show the portfolio for' }, picks.map(([v, label]) => h('button', {
       type: 'button', 'aria-pressed': String(String(pfAhead) === String(v)), 'data-ahead': String(v),
       title: v === 'retire' ? `When ${people().find(x => x.retireAge - x.age === firstRet).name} retires (${p.startYear + firstRet})` : v ? `In ${new Date().getFullYear() + v}` : 'Today',
       onclick: () => { pfAhead = v; renderPortfolio(); },
     }, label)));
+    const viewer = h('div', { class: 'seg mini', role: 'group', 'aria-label': 'Split the portfolio' }, [['account', 'By account'], ['type', 'By type']].map(([v, label]) => h('button', {
+      type: 'button', 'aria-pressed': String(ws.settings.pfView === v), 'data-pf-view': v, onclick: () => { ws.settings.pfView = v; save(); renderPortfolio(); } }, label)));
     // The balances you updated, against what the plan expected on those days.
     let vsPlan = 0;
     for (const a of p.accounts) {
@@ -840,39 +937,17 @@
     setKids(box, ...[
       h('div', { class: 'card-head' },
         h('div', {}, h('p', { class: 'eyebrow' }, `${ahead ? `In ${aheadYear}` : 'Today'} · ${agesAt(ahead)}`), h('h2', { id: 'pfTitle' }, ahead ? 'Where you’ll be' : 'Your portfolio'),
-          h('p', { class: 'sub' }, ahead
-            ? `What the plan expects in ${aheadYear}, on average returns, in the pounds of that year, next to today. Pick “Today” to go back.`
-            : days > 0
-              ? `Estimated for today from your figures as at ${fmtDate(est.asOf)} (${sinceText(days)}), on average returns${readings ? `, with ${readings} balance${readings === 1 ? '' : 's'} you updated since` : ''}.`
-              : `Your figures as at ${fmtDate(est.asOf)}. From here Horizon estimates each balance until your next review.`)),
-        h('div', { class: 'controls' }, picker)),
+          ahead ? h('p', { class: 'sub' }, `On average returns, in ${aheadYear} pounds`) : null),
+        h('div', { class: 'controls' }, viewer, picker)),
       h('div', { class: 'pf-body' },
       h('div', { class: 'pf-side' },
-        h('div', { class: 'pf-total' },
-          h('div', { class: 'hero-label' }, ahead ? `Expected net worth in ${aheadYear}` : 'Estimated net worth today'),
-          h('div', { class: 'hero-value' }, money(est.netWorth)),
-          ahead
-            ? h('div', { class: `delta ${est.netWorth >= now.netWorth ? 'pos' : 'neg'}` }, glyph(est.netWorth >= now.netWorth ? 'trend' : 'trend-down'),
-              `${est.netWorth >= now.netWorth ? '+' : '−'}${money(Math.abs(est.netWorth - now.netWorth))} from today · ${money(est.netWorth / deflate)} in today’s money`)
-            : delta == null
-              ? h('div', { class: 'delta flat' }, glyph('good'), 'Updated today')
-              : h('div', { class: `delta ${delta >= 0 ? 'pos' : 'neg'}` }, glyph(delta >= 0 ? 'trend' : 'trend-down'), `${delta >= 0 ? '+' : '−'}${money(Math.abs(delta))} since your last update (${fmtDate(lastUpdate)})`),
-          readings && Math.abs(vsPlan) >= 1 ? h('div', { class: `delta vs-plan ${vsPlan >= 0 ? 'pos' : 'neg'}`, id: 'pfVsPlan' }, glyph(vsPlan >= 0 ? 'good' : 'warn'),
-            `${money(Math.abs(vsPlan))} ${vsPlan >= 0 ? 'ahead of' : 'behind'} the plan on the ${readings} balance${readings === 1 ? '' : 's'} you updated`) : null),
-        // How the net worth is made up, so the numbers add up, beside the donut.
-        h('div', { class: 'pf-visual' }, h('div', { class: 'pf-mix' }, ring), h('dl', { class: 'pf-sum', id: 'pfSum' },
-          h('div', {}, h('dt', {}, 'What you own'), h('dd', {}, money(totalAssets))),
-          avail ? h('div', { class: 'sub-line' }, h('dt', {}, 'of which available now'), h('dd', {}, money(classTotal(avail)))) : null,
-          avail && heldTotal >= 0.5 ? h('div', { class: 'sub-line deeper' }, h('dt', {}, 'set aside'), h('dd', {}, money(heldTotal))) : null,
-          avail && heldTotal >= 0.5 ? h('div', { class: 'sub-line deeper free' }, h('dt', {}, 'free to use'), h('dd', {}, money(Math.max(0, classTotal(avail) - heldTotal)))) : null,
-          h('div', {}, h('dt', {}, 'What you owe'), h('dd', {}, `${totalOwed >= 0.5 ? '−' : ''}${money(totalOwed)}`)),
-          est.locked >= 0.5 ? h('div', { class: 'locked-line' }, h('dt', {}, 'Set aside to spend'), h('dd', {}, `−${money(est.locked)}`)) : null,
-          h('div', { class: 'total' }, h('dt', {}, 'Net worth'), h('dd', {}, money(totalAssets - totalOwed - (est.locked || 0)))))),
-        res.length ? reservesPanel(res, ahead ? `in ${aheadYear}` : 'today', heldShort)
-          : ahead ? null : h('p', { class: 'hint pf-res-none' }, 'Keep an emergency fund, money for repairs or a holiday budget in these accounts? ',
-            h('button', { type: 'button', class: 'linkish', onclick: () => navigate('finances/saving') }, 'Mark it as set aside'), ' and Present shows what can be touched.'),
+        readings && Math.abs(vsPlan) >= 1 ? h('div', { class: `delta vs-plan ${vsPlan >= 0 ? 'pos' : 'neg'}`, id: 'pfVsPlan' }, glyph(vsPlan >= 0 ? 'good' : 'warn'),
+            `${money(Math.abs(vsPlan))} ${vsPlan >= 0 ? 'ahead of' : 'behind'} the plan on the ${readings} balance${readings === 1 ? '' : 's'} you updated`) : null,
+        h('div', { class: 'pf-mix' }, ring),
         readings ? h('p', { class: 'hint' }, `Your goals still use the figures from ${fmtDate(est.asOf)}; the balances you updated feed into your next yearly review.`) : null),
-      list),
+      h('div', { class: 'pf-right' }, list,
+        res.length ? reservesPanel(res, ahead ? `in ${aheadYear}` : 'today', heldShort)
+          : ahead ? null : h('p', { class: 'hint pf-res-none' }, h('button', { type: 'button', class: 'linkish', onclick: () => navigate('finances/saving') }, '+ Set money aside'), ' for emergencies, repairs or a holiday'))),
     ].filter(Boolean));
     addPens();
   }
@@ -885,40 +960,38 @@
     return (item.kind === 'dbpension' || item.kind === 'annuity') && !!x && x.age >= item.startAge;
   };
 
-  // The portfolio by when the money can be used.
-  function accessClasses(ahead = 0) {
-    const ages = [...new Set(people().map(x => x.pensionAccessAge))].join(' / ');
+  // When money that is locked away can be used.
+  function accessNote(key, ahead = 0) {
+    if (key === 'lisa') return `From 60${E.ownsHome(plan()) ? '' : ', or for a first home'}`;
+    if (key !== 'pension') return '';
     const drawing = people().filter(x => x.age + ahead >= x.pensionAccessAge).map(x => x.name);
-    return [
-      { key: 'now', label: 'Available now', types: ['cash', 'isa', 'gia', 'bonds'], note: 'Cash, ISAs, investments and gilts: can be withdrawn or sold' },
-      drawing.length === people().length && !plan().accounts.some(a => a.type === 'lisa' && !a.excluded)
-        ? { key: 'locked', label: 'Pensions you can draw', types: ['pension', 'lisa'], note: 'Can be drawn now: a quarter tax-free, the rest taxed as income (an inherited pot may be tax-free)' }
-        : { key: 'locked', label: 'Locked away for now', types: ['pension', 'lisa'],
-          note: `Pensions from ${ages}${drawing.length ? ` (${drawing.join(' and ')} can draw now)` : ''}; Lifetime ISAs from 60${E.ownsHome(plan()) ? '' : ' or for a first home'}` },
-      { key: 'property', label: propLabel(), types: ['property', 'asset'], note: 'Only usable by selling or downsizing' },
-      { key: 'owed', label: 'Owed', types: ['debt'], note: 'Mortgage and loans' },
-    ];
+    if (drawing.length === people().length) return 'Can be drawn now';
+    return `From ${[...new Set(people().map(x => x.pensionAccessAge))].join(' / ')}${drawing.length ? ` (${drawing.join(' and ')} can draw now)` : ''}`;
   }
 
-  // A donut of what you own: one ring of types, grouped (a wider gap) by when they can be used.
+  // A donut of net worth: one slice for each kind of account.
   // Hover or focus a slice: it stands out, the centre gives its details and its row lights up.
-  function portfolioDonut(groups, total, onPick) {
+  function portfolioDonut(slices, middle, onPick) {
     const NS = 'http://www.w3.org/2000/svg';
     const R = 54, W = 20, C = 2 * Math.PI * R;
     const svg = document.createElementNS(NS, 'svg');
     svg.setAttribute('viewBox', '0 0 140 140');
     svg.setAttribute('class', 'pf-donut-svg');
-    const items = groups.flatMap((g, gi) => g.filter(x => x.value > 0.5).map((x, i) => ({ ...x, gap: i === 0 && gi > 0 ? 5 : 1.6 })));
+    const items = slices.filter(x => x.value > 0.5).map(x => ({ ...x, gap: 1.6 }));
+    const total = items.reduce((acc, x) => acc + x.value, 0);
+    // With loans besides the mortgage the slices come to more than the net worth.
+    const share = x => `${Math.round((x.value / Math.max(1, total)) * 100)}% ${Math.abs(total - middle.value) < 1 ? 'of net worth' : 'of the total'}`;
     const gaps = items.length > 1 ? items.reduce((acc, x) => acc + x.gap, 0) : 0;
-    const label = h('small', {}, 'What you own'), value = h('strong', {}, fmtCompact(total)), note = h('small', {}, `${items.length} kinds of account`);
-    const centre = h('div', { class: 'pf-donut-centre', 'aria-live': 'polite' }, label, value, note);
+    const label = h('small', {}, middle.label), value = h('strong', {}, money(middle.value)), note = h('small', {}, middle.since);
+    const change = middle.change != null && Math.abs(middle.change) >= 1 ? h('span', { class: `pf-change ${middle.change > 0 ? 'pos' : 'neg'}` }, `${middle.change > 0 ? '+' : '−'}${money(Math.abs(middle.change))}`) : null;
+    const centre = h('div', { class: 'pf-donut-centre', 'aria-live': 'polite' }, label, value, change, note);
     const arcs = [];
     const show = x => {
       for (const a of arcs) { a.el.classList.toggle('on', a.x === x); a.el.classList.toggle('dim', !!x && a.x !== x); }
       for (const row of $$('#homePortfolio .pf-row[data-type]')) row.classList.toggle('hl', !!x && row.dataset.type === x.key);
-      for (const row of $$('#homePortfolio .pf-row[data-types]')) row.classList.toggle('hl', !!x && row.dataset.types.split(' ').includes(x.key) && !row.classList.contains('open'));
-      if (x) { label.textContent = x.label; value.textContent = money(x.value); note.textContent = `${Math.round((x.value / Math.max(1, total)) * 100)}% of what you own · ${x.group.toLowerCase()}`; }
-      else { label.textContent = 'What you own'; value.textContent = fmtCompact(total); note.textContent = `${items.length} kinds of account`; }
+      if (change) change.hidden = !!x;
+      if (x) { label.textContent = x.label; value.textContent = money(x.value); note.textContent = share(x); }
+      else { label.textContent = middle.label; value.textContent = money(middle.value); note.textContent = middle.since; }
     };
     let at = 0;
     for (const x of items) {
@@ -926,7 +999,7 @@
       const c = document.createElementNS(NS, 'circle');
       for (const [k, v] of [['cx', 70], ['cy', 70], ['r', R], ['fill', 'none'], ['stroke', cssVar(x.color)], ['stroke-width', W],
         ['stroke-dasharray', `${len} ${C - len}`], ['stroke-dashoffset', -at], ['transform', 'rotate(-90 70 70)'],
-        ['tabindex', 0], ['role', 'img'], ['aria-label', `${x.label}: ${money(x.value)}, ${Math.round((x.value / Math.max(1, total)) * 100)}% of what you own`], ['data-type', x.key], ['class', 'arc']]) c.setAttribute(k, String(v));
+        ['tabindex', 0], ['role', 'img'], ['aria-label', `${x.label}: ${money(x.value)}, ${share(x)}`], ['data-type', x.key], ['class', 'arc']]) c.setAttribute(k, String(v));
       c.addEventListener('pointerenter', () => show(x));
       c.addEventListener('focus', () => show(x));
       c.addEventListener('pointerleave', () => show(null));
@@ -937,19 +1010,13 @@
       svg.append(c);
       at += len + (items.length > 1 ? x.gap : 0);
     }
-    const box = h('div', { class: 'pf-donut', role: 'group', 'aria-label': `What you own, ${money(total)}, by kind of account` }, svg, centre);
+    const box = h('div', { class: 'pf-donut', role: 'group', 'aria-label': `${middle.label}, ${money(middle.value)}, by kind of account` }, svg, centre);
     // The table points back: hovering a row lights up its slice.
     requestAnimationFrame(() => {
       for (const row of $$('#homePortfolio .pf-row[data-type]')) {
         const x = items.find(i => i.key === row.dataset.type);
         if (!x) continue;
         row.addEventListener('pointerenter', () => show(x));
-        row.addEventListener('pointerleave', () => show(null));
-      }
-      // A folded group: hovering it lights up all its slices.
-      for (const row of $$('#homePortfolio .pf-row[data-types]')) {
-        const keys = row.dataset.types.split(' ');
-        row.addEventListener('pointerenter', () => { for (const a of arcs) { a.el.classList.toggle('on', keys.includes(a.x.key)); a.el.classList.toggle('dim', !keys.includes(a.x.key)); } });
         row.addEventListener('pointerleave', () => show(null));
       }
     });
@@ -1078,9 +1145,9 @@
       text: () => 'Worked out from your plan, not typed in: the monthly amounts to set up now, the dates when something changes (a fixed rate ending, a gilt maturing, someone retiring) and the jobs to do every year. Change the plan and the list follows.' },
     { match: /^Worth a look$/, title: 'Worth a look',
       text: () => 'Suggestions from rules of thumb (not financial advice) and step-by-step guides, most important first. Hide one with “Already sorted” or “Not now”; “Show hidden” brings them back.' },
-    { match: /^Set aside to spend$/, title: 'Set aside to spend',
+    { match: /^For later costs$/, title: 'For later costs',
       text: () => 'Money you expect to spend: savings building up for a planned cost (like repairs every few years, kept invested until needed) and what is left of a yearly budget (like holidays, in the bank until spent). It is already spoken for, so it is left out of net worth, and of goals measured on net worth or savings. The emergency fund is not here: it is not meant to be spent, so it still counts.' },
-    { match: /^(Set aside|set aside|free to use|Money set aside)$/, title: 'Money set aside',
+    { match: /^(Set aside|Free to use|Money set aside)$/, title: 'Money set aside',
       text: () => 'Part of an account that is spoken for: the emergency fund, money building up for a known cost (like repairs every few years) and yearly budgets (like holidays) that sit in the bank until spent. The plan already counts what they pay for, so nothing is taken twice; marking them shows what is free to use or invest. A budget is counted as spent each year; at the yearly review you say how much is left and whether to keep it or free it up.' },
     { match: /^(ISAs|ISA allowance per person|ISAs & general investment)$/, title: 'ISAs',
       text: () => `Tax-free savings and investments: no tax on interest, dividends or gains, and the money can be taken out at any time. Each person can pay in ${money(R.ISA_ALLOWANCE)} a year across all their ISAs (a Lifetime ISA counts towards it); allowance not used by 5 April is lost.` },
@@ -1122,7 +1189,7 @@
       text: () => (plan().household.region === 'scotland'
         ? 'Scotland: 19% starter, 20% basic, 21% intermediate, 42% higher, 45% advanced and 48% top rate, after a £12,570 personal allowance. Above £100,000 the allowance shrinks by £1 for every £2, so each £1 between £100,000 and £125,140 costs about 69.5% with NI. NI is UK-wide: 8% up to £50,270, then 2%.'
         : 'England, Wales and Northern Ireland: 20% basic, 40% higher and 45% additional rate, after a £12,570 personal allowance. Above £100,000 the allowance shrinks by £1 for every £2, so each £1 between £100,000 and £125,140 costs about 62% with NI. NI: 8% up to £50,270, then 2%.') },
-    { match: /^(Net worth|Estimated net worth today|Expected net worth in \d{4})$/, title: 'Net worth',
+    { match: /^(Net worth|Net worth today|Estimated net worth today|Expected net worth in \d{4})$/, title: 'Net worth',
       text: () => 'Everything you own (cash, investments, pensions, homes) minus what you owe. Pensions and homes count in full even though they cannot be spent today; “Available now” is what could be.' },
     { match: /^Another way to split it$/, title: 'The usual order',
       text: () => 'Not extra money: another way to split what your plan already puts away each month. A common UK order: an emergency fund first (counting ISAs if your emergency-fund goal does), then the employer’s full pension match, pension where it gets 40%+ relief (unless your pay is kept at a line such as £60,000 for Child Benefit), Lifetime ISAs (for a first home, or money that can wait until 60), then stocks & shares ISAs, and a general account last. Rules of thumb, not advice.' },
@@ -1227,7 +1294,7 @@
     return b;
   }
 
-  const INFO_SPOTS = '.rv-explain h3, .do-head h3, .pf-res-head > h3, .field > span:first-child, .card-head h2, .section-head h2, .io-fig > span:first-child, .pf-two > strong, .hero-label, .pf-sum dt, .sub-fields > h3, .io-split h3';
+  const INFO_SPOTS = '.rv-explain h3, .do-head h3, .pf-res-head > h3, .field > span:first-child, .card-head h2, .section-head h2, .io-fig > span:first-child, .hero-label, .sub-fields > h3, .io-split h3';
   function decorate(root) {
     if (!root || !root.querySelectorAll) return;
     const spots = [...(root.matches && root.matches(INFO_SPOTS) ? [root] : []), ...root.querySelectorAll(INFO_SPOTS)];
@@ -1245,7 +1312,7 @@
         const ctl = field.querySelector('input, select, textarea');
         if (ctl && !ctl.hasAttribute('aria-label') && !ctl.hasAttribute('aria-labelledby')) ctl.setAttribute('aria-label', text);
       }
-      if (term) el.append(infoBtn(term));
+      if (term && !el.querySelector('.hint-btn')) el.append(infoBtn(term));
       if (tip) el.append(tipBtn(tip));
     }
     for (const row of [...(root.matches && root.matches('.sum-row[data-item]') ? [root] : []), ...root.querySelectorAll('.sum-row[data-item]')]) {
@@ -1318,21 +1385,21 @@
         title: titleAt(i),
         rows: [
           ...bars.slice().reverse().filter(b => Math.abs(b.values[i]) > 0.5).map(b => ({ label: b.label, color: b.color, text: money(b.values[i]) })),
-          ...(rows[i] && rows[i].locked >= 0.5 ? [{ label: 'Set aside to spend', color: '--muted', text: `−${money(D(rows[i].locked, i))}` }] : []),
+          ...(rows[i] && rows[i].locked >= 0.5 ? [{ label: 'For later costs', color: '--muted', text: `−${money(D(rows[i].locked, i))}` }] : []),
           { label: 'Net worth', color: '--text', shape: 'line', text: money(nw[i]), strong: true },
         ],
       }),
       table: () => (homeBy === 'access' ? {
-        headers: ['Year', 'Ages', ...ACCESS_SERIES.map(a => a.label), 'Debt', ...(anyLocked ? ['Set aside to spend'] : []), 'Net worth'],
+        headers: ['Year', 'Ages', ...ACCESS_SERIES.map(a => a.label), 'Debt', ...(anyLocked ? ['For later costs'] : []), 'Net worth'],
         rows: rows.map((r, t) => [r.year, r.ages.join(' / '), ...ACCESS_SERIES.map(a => D(a.of(r), t)), -D(r.debt, t), ...(anyLocked ? [-D(r.locked, t)] : []), D(r.netWorth, t)]),
         formats: [String, String, money, money, money, money, money, ...(anyLocked ? [money] : [])],
       } : {
-        headers: ['Year', 'Ages', 'Cash', 'ISAs', 'GIA', 'Pensions', 'Bonds', 'Property', 'Debt', ...(anyLocked ? ['Set aside to spend'] : []), 'Net worth'],
+        headers: ['Year', 'Ages', 'Cash', 'ISAs', 'GIA', 'Pensions', 'Bonds', 'Property', 'Debt', ...(anyLocked ? ['For later costs'] : []), 'Net worth'],
         rows: rows.map((r, t) => [r.year, r.ages.join(' / '), ...ovCols.map(k => D(r[k], t)), -D(r.debt, t), ...(anyLocked ? [-D(r.locked, t)] : []), D(r.netWorth, t)]),
         formats: [String, String, money, money, money, money, money, money, money, money, ...(anyLocked ? [money] : [])],
       }),
     });
-    $('#ovChartSub').textContent = `${homeBy === 'access' ? 'What you own by when it can be used' : 'What you own by account type'}, on average returns, from your figures as at ${fmtDate(asOf())}, in ${unitLabel()}. The areas add up to your net worth (the line); debt sits below zero. Hover a year, or switch to Table for every number.`;
+    $('#ovChartSub').textContent = `On average returns, in ${unitLabel()}`;
     legend($('#ovLegend'), [...bars.map(b => ({ label: b.label, color: b.color })), { label: 'Net worth', color: '--text', shape: 'line' }], charts.ovChart);
   }
 
@@ -1355,11 +1422,20 @@
   }
 
   // ---- present: where this month's money goes, as a flow from what comes in to where it ends up
+  // Needs, fun and saving have one colour each, in the diagram and in the bars under it.
+  const RULE_COLORS = { need: '--s7', fun: '--s5', save: '--s2' };
+  let ruleOpen = false;   // what counts as what is being changed
+  const ruleOf = f => Sankey.rule(f, { equity: ws.settings.ruleEquity, kinds: ws.settings.ruleKind });
+  function flowNow() {
+    const f = Sankey.flows(plan(), model.proj, E, { now: true }), r = ruleOf(f);
+    return r ? Sankey.paint(f, r, RULE_COLORS) : f;
+  }
+
   function renderFlow() {
     const box = $('#presentFlow');
     if (!box) return;
     const p = plan();
-    const f = Sankey.flows(p, model.proj, E, { now: true });
+    const f = flowNow();
     const yearly = ws.settings.flowView === 'year';
     const div = yearly ? 1 : 12;
     const fmt = v => money(v / div);
@@ -1382,13 +1458,12 @@
           ...f.links.filter(l => l.source === g.id).map(l => h('tr', { class: 'detail' }, h('th', { scope: 'row' }, label(l.target)), h('td', {}, fmt(l.value)))),
         ]))));
     const ctx = { f, fmt, T, per };
-    const aside = f.nodes.filter(n => n.aside);
     const flowLabel = `Where the money goes ${per}: ${fmt(T.coming)} comes in; ${fmt(T.tax)} tax and NI and ${fmt(T.pension)} into pensions are taken off; ${fmt(T.takeHome)} take-home goes on spending (${fmt(T.spending)}), the ${debtWord()} (${fmt(T.mortgage)}) and saving (${fmt(T.saved)}).`;
     const pic = asTable ? null : flowPicture(ctx, { label: flowLabel, uid: 'flow', height: 'auto', minHeight: 470, per: 24, width: cardInnerWidth(box) > 0 ? Math.max(600, Math.round(cardInnerWidth(box))) : 1000 });
     setKids(box,
       h('div', { class: 'card-head' },
         h('div', {}, h('h2', { id: 'flowTitle' }, `Where the money goes, ${per}`),
-          h('p', { class: 'sub' }, `As things stand now, in actual pounds (this year’s average for anything that changes during it). On the left what comes in before tax; then what is taken off before it reaches you (tax and NI, and pension contributions from pay); the take-home in the middle; and on the right where it goes. Rest the pointer on a band or a box for the detail; click a box to keep it lit.`)),
+          ),
         h('div', { class: 'controls' },
           asTable ? null : h('button', { type: 'button', class: 'btn small', id: 'flowExpand', onclick: () => openFlowBig(), title: 'The diagram, larger, with the detail alongside' }, glyph('expand'), 'Expand'),
           h('div', { class: 'seg mini', role: 'group', 'aria-label': 'Amounts' },
@@ -1398,11 +1473,9 @@
             [[false, 'Diagram'], [true, 'Table']].map(([v, l]) => h('button', { type: 'button', 'aria-pressed': String(asTable === v), 'data-flow-table': String(v),
               onclick: () => { ws.settings.flowTable = v; save(); renderFlow(); } }, l))))),
       asTable ? table : pic,
-      !asTable && aside.length ? h('p', { class: 'hint flow-key' }, h('i', { class: 'stripe', 'aria-hidden': 'true' }), 'Striped: put aside through the year, for a cost that comes once a year or now and then.') : null,
-      T.split.map(x => h('p', { class: 'hint flow-split' }, `Into the ${x.label}, ${fmt(x.total)} ${per} in all${x.each ? ` (${fmt(x.each)} each)` : ''}: ${x.pots.map(q => `${fmt(q.value)} is for ${q.name}`).join(', ')}${x.rest >= 0.5 ? ` and ${fmt(x.rest)} is to ${x.id === 'cash' ? 'keep' : 'invest'}` : ''}.`)),
       ruleStrip(ctx),
       // Income not coming in yet is left out, and so is the saving it would fund.
-      T.notYet && T.notYet.length ? h('p', { class: 'hint flow-later', id: 'flowLater' }, `Not shown until it starts: ${T.notYet.map(x => `${x.label} (${fmt(x.full)} ${per} ${x.when} ${x.year})`).join(', ')}. Saving is shown ${fmt(T.notYet.reduce((a, x) => a + x.value, 0))} ${per} lower for now than the year’s average on Next steps, which counts it.`) : null);
+      asTable && T.notYet && T.notYet.length ? h('p', { class: 'hint flow-later', id: 'flowLater' }, `Still to come: ${T.notYet.map(x => `${x.label}, ${fmt(x.full)} ${per} ${x.when} ${x.year}`).join('; ')}`) : null);
     addPens();
   }
 
@@ -1410,34 +1483,31 @@
   // is to use (take-home, plus what is paid into pensions from pay). Which costs count as fun is
   // read from their names, and can be changed.
   function ruleStrip({ f, fmt, per }) {
-    const R0 = Sankey.rule(f, { equity: ws.settings.ruleEquity, kinds: ws.settings.ruleKind });
+    const R0 = ruleOf(f);
     if (!R0) return null;
-    const colors = { need: '--s7', fun: '--s5', save: '--s2' };
-    const again = () => { save(); const open = $('#ruleItems') && $('#ruleItems').open; renderFlow(); if (open) $('#ruleItems').open = true; };
+    const colors = RULE_COLORS;
+    const again = () => { save(); renderFlow(); };
     const paid = f.nodes.find(n => n.id === 'repaid');
     const bar = x => {
       const v = x.pct;
       return h('div', { class: 'rule-part', 'data-rule': x.id },
-        h('div', { class: 'rule-line' }, h('strong', {}, x.name), h('span', {}, h('b', {}, `${v}%`), h('small', {}, ` rule: ${x.target}%`))),
+        h('div', { class: 'rule-line' }, h('strong', {}, h('i', { class: 'rule-key', style: `background:var(${colors[x.id]})`, 'aria-hidden': 'true' }), x.name), h('span', {}, h('b', {}, `${v}%`), h('small', {}, ` rule: ${x.target}%`))),
         h('div', { class: 'rule-track', role: 'img', 'aria-label': `${x.name}: ${v}%, against about ${x.target}% in the rule` },
           h('i', { style: `width:${Math.min(100, x.share * 100).toFixed(1)}%;background:var(${colors[x.id]})` }), h('span', { style: `left:${x.target}%` })),
-        h('small', {}, `${fmt(x.value)} ${per}`, x.items.length ? `: ${x.items.slice(0, 3).map(i => i.label).join(', ')}${x.items.length > 3 ? ` and ${x.items.length - 3} more` : ''}` : ''));
+        h('small', {}, `${fmt(x.value)} ${per}`));
     };
     const pickKind = i => h('li', {}, h('span', {}, i.label), h('span', { class: 'num' }, fmt(i.value)),
       h('div', { class: 'seg mini', role: 'group', 'aria-label': `${i.label} counts as` }, [['need', 'Need'], ['fun', 'Fun']].map(([v, l]) => h('button', { type: 'button', 'aria-pressed': String(i.kind === v), 'data-kind': v,
         onclick: () => { ws.settings.ruleKind = { ...ws.settings.ruleKind, [i.key]: v }; again(); const b = [...$$('#ruleItems [data-kind]')].find(q => q.dataset.kind === v && q.parentElement.getAttribute('aria-label') === `${i.label} counts as`); if (b) b.focus(); } }, l))));
-    return h('section', { class: 'rule', id: 'flowRule', 'aria-labelledby': 'ruleTitle' },
-      h('div', { class: 'rule-head' }, h('h3', { id: 'ruleTitle' }, 'Against the 50/30/20 rule of thumb'),
-        h('p', { class: 'hint' }, `About half on needs, 30% on fun and 20% on saving. 100% here is ${fmt(R0.base)} ${per}: take-home${f.totals.pension > 0.5 ? ', plus what goes into pensions from pay, which counts as saving' : ''}.`)),
+    return h('section', { class: 'rule', id: 'flowRule', 'aria-label': 'Needs, fun and saving' },
+      h('div', { class: 'rule-head' },
+        h('button', { type: 'button', class: 'pot-ic', id: 'ruleEdit', 'aria-label': 'Edit what counts as what', title: 'What counts as what', 'aria-expanded': String(ruleOpen), onclick: () => { ruleOpen = !ruleOpen; renderFlow(); $('#ruleEdit').focus(); } }, glyph('edit'))),
       h('div', { class: 'rule-parts' }, R0.parts.map(bar)),
-      R0.vague ? h('p', { class: 'hint', id: 'ruleVague' }, `“${R0.vague.label}” is ${Math.round(R0.vague.value / R0.base * 100)}% of the money and is counted as a need, though some of it is probably fun. List it cost by cost for a better split. `, h('button', { type: 'button', class: 'linkish', onclick: () => navigate('finances/spending') }, 'Change spending')) : null,
-      // The rule has the whole payment as a need; what it pays off is still theirs, so say what that makes.
-      paid && !ws.settings.ruleEquity ? h('p', { class: 'hint', id: 'ruleKept' }, `As the rule counts it, the whole ${debtWord()} payment is a need. ${fmt(paid.value)} of it pays off what you owe, so it is still yours: with that, saving is ${Sankey.rule(f, { equity: true, kinds: ws.settings.ruleKind }).parts[2].pct}%.`) : null,
+      R0.vague ? h('p', { class: 'hint', id: 'ruleVague' }, `“${R0.vague.label}” counts as a need, though some is probably fun. `, h('button', { type: 'button', class: 'linkish', onclick: () => navigate('finances/spending') }, 'Break it down')) : null,
       R0.drawn > 0.5 ? h('p', { class: 'hint' }, `${fmt(R0.drawn)} ${per} of this comes out of savings.`) : null,
-      h('details', { class: 'more', id: 'ruleItems' }, h('summary', {}, 'Change what counts as what'),
-        h('div', { class: 'more-body' },
-          paid ? h('label', { class: 'pot-done' }, h('input', { type: 'checkbox', id: 'ruleEquity', checked: ws.settings.ruleEquity, onchange: e => { ws.settings.ruleEquity = e.target.checked; again(); $('#ruleEquity').focus(); } }), `Count what is paid off the ${debtWord()} (${fmt(paid.value)} ${per}) as saving, and only the interest as a need.`) : null,
-          h('ul', { class: 'rule-items' }, R0.items.map(pickKind)))));
+      ruleOpen ? h('div', { class: 'more-body', id: 'ruleItems' },
+          paid ? h('label', { class: 'pot-done' }, h('input', { type: 'checkbox', id: 'ruleEquity', checked: ws.settings.ruleEquity, onchange: e => { ws.settings.ruleEquity = e.target.checked; again(); $('#ruleEquity').focus(); } }), `Count what is paid off the ${debtWord()} (${fmt(paid.value)}) as saving`) : null,
+          h('ul', { class: 'rule-items' }, R0.items.map(pickKind))) : null);
   }
 
   // The diagram with its detail: hover a band or a box for what it is; click (or Enter on) a box
@@ -1465,7 +1535,7 @@
     const svg = pic.querySelector('svg');
     const tip = h('div', { class: 'sk-tip', role: 'tooltip', hidden: true });
     const panel = h('div', { class: 'flow-detail', 'aria-live': 'polite' });
-    const hint = () => setKids(panel, h('p', { class: 'flow-hint' }, 'Click a box to see everything that flows into and out of it.'));
+    const hint = () => setKids(panel);
     hint();
     pic.append(tip);
     const lab = id => (f.nodes.find(n => n.id === id) || {}).label || id;
@@ -1590,12 +1660,12 @@
     const dlg = $('#flowDlg');
     if (!dlg) return;
     const p = plan();
-    const f = Sankey.flows(p, model.proj, E, { now: true });
+    const f = flowNow();
     const yearly = ws.settings.flowView === 'year';
     const fmt = v => money(v / (yearly ? 1 : 12));
     const per = yearly ? 'a year' : 'a month';
     $('#fdTitle').textContent = `Where the money goes, ${per}`;
-    $('#fdSub').textContent = `This year on average (from ${p.startYear}), in actual pounds. Rest the pointer on a band or a box; click a box to list what flows into and out of it.`;
+    $('#fdSub').textContent = '';
     setKids($('#fdBody'), flowPicture({ f, fmt, T: f.totals, per }, { label: `Where the money goes ${per}`, uid: 'flowBig', height: 'auto', minHeight: 640, per: 40, gap: 18, width: 1000 }, true));
     if (!dlg.open) dlg.showModal();
   }
@@ -1616,8 +1686,7 @@
         h('p', {}, 'The chances above assume all of that is saved. If it is not, they are too good.'),
         h('button', { type: 'button', class: 'btn small primary', onclick: openWizard }, 'Go through my spending')) : null,
       h('div', { class: 'short-plan' },
-        h('div', {}, h('strong', { id: 'shortTitle' }, 'Your plan, year by year'),
-          h('span', {}, `Every year from ${plan().startYear} written out: what comes in, what goes out, how much to put where, what each account should hold, and what changes. Read it, print it or save it as a PDF, and follow it.`)),
+        h('div', {}, h('strong', { id: 'shortTitle' }, 'Your plan, year by year')),
         h('button', { type: 'button', class: 'btn primary', id: 'shortDossier', onclick: openDossier }, 'Open the plan')),
       su && su.quick === 'yes' ? h('p', { class: 'short-foot' }, 'Worked out from round figures and typical values. ',
         h('button', { type: 'button', class: 'short-link', onclick: () => openSetup() }, 'Make it more exact')) : null);
@@ -2020,14 +2089,14 @@
       const isDone = !!done[key(i)];
       return h('li', { class: `todo-item${i.when === 'now' ? ' now' : ''}${isDone ? ' done' : ''}`, 'data-when': label(i.when) },
         h('input', { type: 'checkbox', id, class: 'todo-check', checked: isDone, 'aria-label': `Done: ${i.title}`, onchange: e => tick(i, e.target.checked) }),
-        h('div', { class: 'todo-body' }, h('label', { for: id }, h('strong', {}, i.title)), h('p', {}, i.text),
+        h('div', { class: 'todo-body' }, h('label', { for: id }, h('strong', {}, i.title)), brief(i.text, 0),
           i.action ? h('button', { type: 'button', class: 'linkish', onclick: i.action[1] }, i.action[0]) : null),
         h('span', { class: 'todo-when' }, label(i.when)));
     };
     const nDone = soon.filter(i => done[key(i)]).length;
     setKids(box,
       h('div', { class: 'do-head' }, h('h3', {}, 'Checklist'),
-        h('p', { class: 'sub' }, `${nDone ? `${nDone} of ${soon.length} ticked. ` : ''}What to pay where now, what changes along the way, and how much to take in retirement. Tick a step once it is done or set up. Amounts a month, in the pounds of that year; change the plan and the list follows.`),
+        h('p', { class: 'sub' }, nDone ? `${nDone} of ${soon.length} done` : ''),
         h('button', { type: 'button', class: 'btn small', id: 'todoCalendar', title: 'A calendar file with each step on its date and a reminder that morning, made on this computer.', onclick: downloadCalendar }, glyph('review'), 'Add the steps to my calendar')),
       h('ol', { class: 'todo' }, soon.map(row)),
       later.length ? more('home-todo-later', `Later on (${later.length})`, h('ol', { class: 'todo' }, later.map(row))) : null);
@@ -2063,9 +2132,6 @@
       d.risk ? [h('br'), h('span', { class: 'drv-k down' }, '▼'), `${d.risk.label} `, h('strong', {}, fmt(d.risk))] : null);
   }
 
-  // What "getting there" means for a goal, after "in 100 futures:".
-  const chanceWhat = g => (g.type === 'retire' ? 'the money lasts' : g.type === 'debtFree' ? 'the debts are cleared in time' : g.type === 'emergency' ? 'the cash covers it' : 'you get there in time');
-
   function renderGoalStrip() {
     const box = $('#ovGoalStrip');
     if (!model.goals.length) { setKids(box, goalEmpty()); return; }
@@ -2081,9 +2147,9 @@
         onclick: open, onkeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } },
       },
       h('div', { class: 'gt-head' }, goalBadge(g),
-        h('div', { class: 'gt-names' }, h('strong', {}, g.type === 'retire' && !res.retired ? `${res.title}?` : res.title), h('span', {}, g.name ? E.autoTitle(g, plan()) : GOAL_TYPE_LABEL[g.type]))),
+        h('div', { class: 'gt-names' }, h('strong', {}, g.type === 'retire' && !res.retired ? `${res.title}?` : res.title), g.name ? h('span', {}, E.autoTitle(g, plan())) : null)),
       // The chance, as a number out of 100 futures, a bar and a word.
-      h('div', { class: 'gc-chance' }, h('span', { class: 'gc-num' }, String(pc)), h('span', { class: 'gc-of' }, `in 100 futures: ${chanceWhat(g)}`)),
+      h('div', { class: 'gc-chance' }, h('span', { class: 'gc-num' }, String(pc)), h('span', { class: 'gc-of' }, 'in 100 futures')),
       h('div', { class: `gc-meter ${st.cls}`, role: 'img', 'aria-label': `${pc} in 100 futures` }, h('span', { style: `width:${Math.max(1, pc)}%` })),
       h('div', { class: 'gt-facts' }, badge(st), h('span', { class: 'gt-when' }, goalWhen(res))),
       prog && prog.target > 0 ? h('div', { class: 'gt-progress' },
@@ -3186,7 +3252,7 @@
           gone ? null : h('li', {}, h('span', {}, 'Retire in'), h('strong', {}, `${p.startYear + tr} (${p1.name} ${p1.retireAge})`)),
           h('li', {}, h('span', {}, 'Spending a year'), h('strong', {}, spend ? money(spend) : 'As your list')),
           h('li', {}, h('span', {}, gone ? 'Savings and pensions today' : 'Saved by then (today’s £)'), h('strong', {}, money(proj.rows[tr].liquid / proj.rows[tr].deflator))),
-          h('li', {}, h('span', {}, mc.medianFailYear ? 'If it runs out, typically' : 'Plan runs to'), h('strong', {}, mc.medianFailYear ? `${mc.medianFailYear} (age ${p1.age + mc.medianFailYear - p.startYear})` : `age ${lastAge}`))),
+          h('li', {}, h('span', {}, mc.medianFailYear && mc.successRate < 0.995 ? 'If it runs out, typically' : 'Plan runs to'), h('strong', {}, mc.medianFailYear && mc.successRate < 0.995 ? `${mc.medianFailYear} (age ${p1.age + mc.medianFailYear - p.startYear})` : `age ${lastAge}`))),
         h('h3', { class: 'chart-title' }, 'Savings, investments and pensions (today’s £)'),
         chartBox,
         mc.series.liquid.real.p10.some(v => v < -0.5) ? h('p', { class: 'hint' }, 'Below £0, the money has run out: the figure is the spending that couldn’t be paid, added up.') : null,
@@ -3396,7 +3462,7 @@
     setKids(host, h('section', { class: 'card' },
       h('div', { class: 'card-head' },
         h('div', {}, h('h2', {}, 'How things vary in the simulations'),
-          h('p', { class: 'sub' }, `Every goal’s chance comes from ${ws.settings.runs.toLocaleString('en-GB')} simulated futures. Each draws its own share and bond returns and, as switched on above, its own inflation, pay rises, house prices and interest rates. These are the ranges.`)),
+          h('p', { class: 'sub' }, 'The ranges they draw from')),
         h('div', { class: 'controls' }, h('label', {}, 'Simulations', runs),
           h('button', { type: 'button', class: 'btn small', id: 'rerollBtn', onclick: () => { ws.settings.seed = Math.floor(Math.random() * 2 ** 31); refresh(); } }, 'Re-roll'))),
       grid));
@@ -3461,7 +3527,7 @@
     const moved = model.goals.some(g => dPts(g) !== 0) || Math.abs(dInv) >= 1;
     setKids(box, 
       h('div', { class: 'card-head' }, h('div', {}, h('h2', {}, 'What your changes do'),
-        h('p', { class: 'sub' }, moved ? 'Compared with when you opened this page.' : 'Change anything on the left and watch your goals here.')),
+        moved ? h('p', { class: 'sub' }, 'Since you opened this page') : null),
         moved ? h('button', { type: 'button', class: 'btn small ghost', onclick: () => { impactBase = null; renderImpact(); } }, 'Start comparing from here') : null),
       h('ul', { class: 'impact-list' },
         model.goals.map(g => {
@@ -3471,7 +3537,7 @@
             h('strong', {}, pct(g.probability)),
             h('span', { class: `im-delta ${d > 0 ? 'pos' : d < 0 ? 'neg' : ''}` }, d ? `${d > 0 ? '▲' : '▼'} ${Math.abs(d)} points` : ''));
         }),
-        h('li', { class: 'im-invest', title: 'What is left each month after tax, spending and the mortgage, once the cash buffer is full: so adding cash above the buffer, or a bigger buffer, moves it too.' }, h('span', { class: 'im-name' }, now.invest < 0 ? 'Drawing from savings' : 'Invest each month', h('small', {}, now.invest < 0 ? 'spending is more than comes in' : 'left over, once the cash buffer is full')),
+        h('li', { class: 'im-invest', title: 'What is left each month after tax, spending and the mortgage, once the cash buffer is full: so adding cash above the buffer, or a bigger buffer, moves it too.' }, h('span', { class: 'im-name' }, now.invest < 0 ? 'Drawing from savings' : 'Invest each month', h('small', {}, now.invest < 0 ? 'spending is more than comes in' : '')),
           h('strong', {}, money(Math.abs(now.invest))),
           h('span', { class: `im-delta ${dInv > 0 ? 'pos' : dInv < 0 ? 'neg' : ''}` }, Math.abs(dInv) >= 1 ? `${dInv > 0 ? '+' : '−'}${money(Math.abs(dInv))}` : ''))));
   }
@@ -3496,7 +3562,10 @@
       h('span', { class: 'banner-ico' }, glyph('review')),
       h('div', { class: 'asof-text' },
         h('label', { class: 'asof-label' }, h('strong', {}, 'Your figures are as at'), input),
-        h('p', { class: 'sub' }, `Balances, pay and spending below are what they were on this date, and every prediction grows them from here. The yearly review moves the date on and carries the real numbers in.${last ? ` Last review: ${fmtDate(last.date)}.` : ''}`)),
+        h('p', { class: 'sub' }, last && last.date !== asOf() ? `Last review: ${fmtDate(last.date)}` : ''),
+        planYearSpan(asOf()) ? h('label', { class: 'asof-year', title: 'Ticked: the dates of each year are left out everywhere else.' },
+          h('input', { type: 'checkbox', id: 'yearSaid', checked: !ws.settings.yearDates, onchange: e => { ws.settings.yearDates = !e.target.checked; save(); renderSection('expenses'); renderSection('incomes'); renderHome(); } }),
+          `My year runs ${yearName(asOf())}`) : null),
       h('div', { class: 'controls' },
         h('button', { type: 'button', class: 'btn small', id: 'updateBtn', onclick: openUpdate, title: 'Enter a few balances from your banking apps, without the full review' }, 'Update balances'),
         h('button', { type: 'button', class: due.due ? 'btn small primary' : 'btn small', onclick: () => openReview() }, due.due ? 'Start yearly review' : 'Yearly review')),
@@ -3527,7 +3596,8 @@
 
   function wkCard(body, title, explain) {
     const card = h('section', { class: 'card' }, h('h2', {}, title));
-    if (explain) card.append(h('div', { class: 'explain' }, explain));
+    if (explain && !Array.isArray(explain) && explain.textContent.length <= 90) card.append(h('div', { class: 'explain' }, explain));
+    else if (explain) card.append(h('details', { class: 'why' }, h('summary', {}, 'How it is worked out'), h('div', { class: 'explain' }, explain)));
     body.append(card);
     return card;
   }
@@ -3762,7 +3832,7 @@
           cols.map(c => h('th', { scope: 'col', style: `--gc:${cssVar(goalColor(c.goal))}` }, h('span', { class: 'heat-goal' }, goalBadge(c.goal, 'small'), h('span', {}, c.title)))),
           h('th', { scope: 'col' }, 'Invest'), h('th', { scope: 'col' }, h('span', { class: 'sr-only' }, 'Actions')))),
         h('tbody', {}, rows))),
-      ws.scenarios.length < 2 ? h('p', { class: 'hint' }, 'Only one scenario so far: add a what-if below, or duplicate this one and change anything in it.') : h('p', { class: 'hint' }, `Chance of each goal across simulated futures, and when it is reached on average returns. ▲▼ compare with your main plan, ${ws.scenarios[0].name}.`));
+      ws.scenarios.length < 2 ? h('p', { class: 'hint' }, 'Only one scenario so far: add a what-if below, or duplicate this one and change anything in it.') : h('p', { class: 'hint' }, `▲▼ compared with ${ws.scenarios[0].name}.`));
     }, 30);
   }
 
@@ -4492,8 +4562,30 @@
 
   // ------------------------------------------------------------------ form controls
 
+  // A field with its label; a short hint shows under it, a longer one opens from the "i" by the label.
   function field(label, control, hint) {
-    return h('label', { class: 'field' }, h('span', {}, label), control, hint ? h('span', { class: 'hint' }, hint) : null);
+    if (!(typeof hint === 'string' && hint.length > 60 && typeof label === 'string' && label.trim())) return h('label', { class: 'field' }, h('span', {}, label), control, hint ? h('span', { class: 'hint' }, hint) : null);
+    const ctl = control && control.matches && (control.matches('input, select, textarea') ? control : control.querySelector('input, select, textarea'));
+    // The control keeps its name (the label's text would otherwise include the button).
+    if (ctl && !ctl.hasAttribute('aria-label') && !ctl.hasAttribute('aria-labelledby')) ctl.setAttribute('aria-label', label);
+    return h('label', { class: 'field' }, h('span', {}, label, hintBtn(label, hint)), control, h('span', { class: 'hint', hidden: true }, hint));
+  }
+  function hintBtn(title, text) {
+    const b = h('button', { type: 'button', class: 'info-btn keep hint-btn', 'aria-label': `More about: ${title}`, 'aria-expanded': 'false', 'aria-controls': 'infoPop' }, glyph('info'));
+    b.addEventListener('click', e => {
+      e.preventDefault(); e.stopPropagation();
+      const term = termFor(title);
+      openInfo(b, h('strong', { class: 'ip-title' }, title), h('p', {}, text), term ? h('p', {}, term.text()) : null);
+    });
+    return b;
+  }
+  // A step or a suggestion in one short line; anything more is a click away.
+  function brief(text, max = 100) {
+    if (typeof text !== 'string') return [h('p', {}, text)];
+    if (!max) return [h('details', { class: 'why' }, h('summary', {}, 'Details'), h('p', {}, text))];
+    if (text.length <= max) return [h('p', {}, text)];
+    const m = text.match(/^(.+?[.!?])\s+(?=[A-Z£“])(.+)$/s), short = m && m[1].length <= max;
+    return [short ? h('p', {}, m[1]) : null, h('details', { class: 'why' }, h('summary', {}, short ? 'More' : 'Details'), h('p', {}, short ? m[2] : text))];
   }
 
   function moneyInput(get, set, opts = {}) {
@@ -4590,7 +4682,7 @@
       const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
       const cal = !planYearSpan(asOf());   // plan years are calendar years (figures as at 1 January)
       // The start of the plan year that begins in year y ('' while a year is still being typed).
-      const yearFrom = y => (y >= 1900 && y <= 2200 ? ` (${y === item.fromYear && which === 'start' ? 'the plan year ' : ''}from ${fmtDate(planYearSpan(asOf(), y - plan().startYear).from)})` : '');
+      const yearFrom = y => (ws.settings.yearDates && y >= 1900 && y <= 2200 ? ` (${y === item.fromYear && which === 'start' ? 'the plan year ' : ''}from ${fmtDate(planYearSpan(asOf(), y - plan().startYear).from)})` : '');
       const say = () => (which === 'start'
         ? (item.fromMonth > 1 || item.fromJanuary ? `First paid in ${MONTHS[item.fromMonth - 1]} ${item.fromYear}${cal ? `: ${13 - item.fromMonth} months that year` : ''}.` : `First paid in ${item.fromYear}${cal ? '' : yearFrom(item.fromYear)}.`)
         : (item.toMonth > 0 ? `Paid to the end of ${MONTHS[item.toMonth - 1]} ${item.toYear}${cal ? `: ${item.toMonth} month${item.toMonth === 1 ? '' : 's'} that year` : ''}.` : `Not paid in ${item.toYear}${cal ? '' : yearFrom(item.toYear)}: ${item.toYear - 1} is the last year.`));
@@ -5009,24 +5101,22 @@
     const lisas = p.accounts.filter(a => a.type === 'lisa' && !a.excluded);
     const canOpen = people().filter(x => x.age >= 18 && x.age < R.LISA.openBefore && !lisas.some(a => a.owner === x.id));
     return [
-      sectionHead('saving', 'Where your money goes each month', 'What is left after spending and mortgage payments is saved in this order. Set your own amounts, or leave them automatic. Amounts are in today’s money and rise with prices.'),
+      sectionHead('saving', 'Where your money goes each month', ''),
       h('p', { class: 'saving-left', 'data-flow': 'surplus' }),
       h('div', { class: 'fields' },
         lisas.map(a => h('div', { class: 'field' }, h('span', {}, `${a.name} (Lifetime ISA)`),
           moneyInput(() => Math.round(a.contribution / 12), v => { a.contribution = Math.min(R.LISA.maxContribution, Math.max(0, v * 12)); }, { label: `${a.name} a month` }),
           h('span', { class: 'hint' }, `Up to ${money(R.LISA.maxContribution / 12)} a month (${money(R.LISA.maxContribution)} a year) gets the 25% bonus, until 50.`))),
         isaAmounts(p),
-        allRetired() ? null : h('div', { class: 'field' }, h('span', {}, 'Once the ISAs are full'),
+        allRetired() ? null : h('div', { class: 'field' }, h('span', {}, 'Once the ISAs are full', hintBtn('Once the ISAs are full', 'What is left goes into the pension of whoever pays the highest rate of tax and is still working (within the £60,000 annual allowance and their pay), then the general account. It can be drawn from the minimum pension age, a quarter tax-free; skipped for anyone retiring before then.')),
           switchInput('Pensions first, with tax relief', ...bind(s, 'pensionFirst'), { rerender: 'saving' }),
           flow('toPension'),
-          h('span', { class: 'hint' }, s.giaMonthly !== null ? 'Off while the general account has a set amount.'
-            : 'What is left goes into the pension of whoever pays the highest rate of tax and is still working (within the £60,000 annual allowance and their pay), then the general account. It can be drawn from the minimum pension age, a quarter tax-free; skipped for anyone retiring before then.')),
-        p.household.ignoreTax || allRetired() ? null : h('div', { class: 'field' }, h('span', {}, 'Above £100,000'),
+          s.giaMonthly !== null ? h('span', { class: 'hint' }, 'Off while the general account has a set amount.') : null),
+        p.household.ignoreTax || allRetired() ? null : h('div', { class: 'field' }, h('span', {}, 'Above £100,000', hintBtn('Above £100,000', 'Pay that would take someone over £100,000 is salary sacrificed into their pension instead (within the £60,000 annual allowance), where it would otherwise be taxed at over 60%. Over £100,000 Tax-Free Childcare stops and, in England, so do the 30 hours of free childcare. £60,000 is where the Child Benefit charge starts: keeping under it keeps all the Child Benefit. Needs an employer that offers salary sacrifice; take-home pay falls by what is sacrificed, less the tax saved.')),
           selectInput([['0', 'No'], ['60000', 'Keep income under £60,000 (Child Benefit)'], ['100000', 'Keep income under £100,000']],
             () => String(E.stayUnderLine(s)), v => { s.stayUnderLine = +v; s.stayUnder100k = +v === 100000; }, { rerender: 'saving', label: 'Keep income under a line' }),
-          flow('sacrificed'),
-          h('span', { class: 'hint' }, 'Pay that would take someone over £100,000 is salary sacrificed into their pension instead (within the £60,000 annual allowance), where it would otherwise be taxed at over 60%. Over £100,000 Tax-Free Childcare stops and, in England, so do the 30 hours of free childcare. £60,000 is where the Child Benefit charge starts: keeping under it keeps all the Child Benefit. Needs an employer that offers salary sacrifice; take-home pay falls by what is sacrificed, less the tax saved.')),
-        autoOrSet('giaMonthly', 'General investment account', s.pensionFirst ? 'Automatic: whatever is left once the ISAs and pensions are full.' : 'Automatic: whatever is left once the ISAs are full.'),
+          flow('sacrificed')),
+        autoOrSet('giaMonthly', 'General investment account', s.pensionFirst ? 'What is left after the ISAs and pensions' : 'What is left after the ISAs'),
         people().filter(x => x.retireAge > x.age).map(x => field(`Extra into ${x.name}’s pension`, moneyInput(...bind(x, 'extraPension'), { label: `Extra pension for ${x.name} a month` }),
           'From take-home pay until retirement; 20% tax relief is added, and higher-rate relief is claimed back. Salary sacrifice (on the salary in Income) saves NI too.'))),
       h('p', { class: 'hint', 'data-flow': 'cash' }),
@@ -5058,7 +5148,7 @@
         return h('div', { class: 'isa-row' },
           h('span', {}, h('strong', {}, a.name), h('small', {}, `${ownerName(p, a.owner)} · up to ${money(room)} a month${lisaOf(a.owner) ? ' after the Lifetime ISA' : ''}`)),
           moneyInput(() => a.monthly || 0, v => { a.monthly = Math.max(0, v); }, { label: `${a.name} a month` }));
-      })) : h('span', { class: 'hint' }, `Automatic: everything left, up to ${money(s.isaAllowance)} each a year, shared between the ISAs.`),
+      })) : h('span', { class: 'hint' }, `Everything left, up to ${money(s.isaAllowance)} each a year`),
       h('span', { class: 'hint flow', 'data-flow': 'isaMonthly' }));
   }
 
@@ -5070,7 +5160,7 @@
     const surplus = m.surplus;
     set('surplus', m.shortfall > 0
       ? `This year spending is ${money(m.shortfall)} a month more than comes in, so nothing is left to save.`
-      : `This year about ${money(surplus)} a month is left over after spending and mortgage payments.`);
+      : `About ${money(surplus)} a month is left over this year.`);
     set('isaMonthly', `This year: ${money(m.isa)} a month${(r0.sweepIsa || 0) > 0.5 ? `, plus ${money(r0.sweepIsa)} of spare cash` : ''}.`);
     set('giaMonthly', `This year: ${money(m.gia)} a month.`);
     {
@@ -5146,7 +5236,7 @@
     const card = wkCard(body, 'Suggested order', h('p', {}, 'The usual UK order for a household like yours. Rules of thumb, not advice.'));
     card.append(h('ol', { class: 'advice' }, savingAdvice().map(a => h('li', {},
       h('div', { class: 'adv-head' }, h('strong', {}, a.title.replace(/^\d+\.\s*/, '')), h('span', { class: 'adv-amt' }, a.amount)),
-      h('p', {}, a.text),
+      brief(a.text),
       a.action ? h('button', { type: 'button', class: 'btn small', onclick: a.action[1] }, a.action[0]) : null))));
     // Where the money goes, year by year, until retirement.
     const rows = model.proj.rows;
@@ -5161,7 +5251,7 @@
       { label: 'Mortgage overpayments', color: '--s8', of: r => r.overpay + r.lumpOverpay },
       { label: 'Cash', color: '--s1', of: r => r.toCash },
     ].map(x => ({ ...x, values: rows.slice(0, n).map((r, t) => D(x.of(r), t) / 12) })).filter(x => x.values.some(v => v > 0.5));
-    const c2 = wkCard(body, 'Where it goes, year by year', h('p', {}, `A month, until ${people().length > 1 ? 'you both retire' : 'you retire'}, in ${unitLabel()}. Pay rises, the mortgage ending and costs that stop all change it.`));
+    const c2 = wkCard(body, 'Where it goes, year by year', h('p', {}, `A month until ${people().length > 1 ? 'you both retire' : 'you retire'}, in ${unitLabel()}.`));
     const ch = chartIn(c2, 240, 'Monthly saving by where it goes', { name: 'saving-by-year' });
     ch.set({
       xs, bars: series,
@@ -5254,7 +5344,7 @@
 
   function sectionHead(id, title, sub, ...actions) {
     return h('div', { class: 'section-head' },
-      h('div', {}, h('h2', { id: `h-${id}` }, title), sub ? h('p', { class: 'sub' }, sub) : null),
+      h('div', {}, h('h2', { id: `h-${id}` }, title, typeof sub === 'string' && sub.length > 60 ? hintBtn(title, sub) : null), sub && !(typeof sub === 'string' && sub.length > 60) ? h('p', { class: 'sub' }, sub) : null),
       actions.length ? h('div', { class: 'controls' }, actions) : null);
   }
 
@@ -5344,7 +5434,7 @@
       h('div', { class: 'fields', style: 'margin-bottom:12px' },
         h('div', { class: 'field' }, h('span', {}, 'Tax'),
           switchInput('Work out UK tax', () => !hh.ignoreTax, v => { hh.ignoreTax = !v; }, { rerender: 'household', after: () => { renderSection('income'); renderSection('tax'); } }),
-          h('span', { class: 'hint' }, hh.ignoreTax ? 'Off: every amount is treated as already taxed. Good for a quick plan with take-home figures.' : 'Income tax, NI and capital gains tax for each person. Turn off to ignore tax everywhere.')),
+          h('span', { class: 'hint' }, hh.ignoreTax ? 'Off: every amount is treated as already taxed. Good for a quick plan with take-home figures.' : '')),
         hh.ignoreTax ? null : field('Tax rules', selectInput([['scotland', 'Scotland'], ['ruk', 'England, Wales & NI']], ...bind(hh, 'region'), { rerender: 'tax' }))),
       h('div', { class: 'people' }, cards),
     ];
@@ -5707,14 +5797,14 @@
       const db = item.kind === 'dbpension' ? (() => { const x = people()[E.personIndex(p, item.owner)]; const t = Math.max(0, item.startAge - x.age); return E.incomeAfterCosts(item, p, t) / Math.pow(1 + p.assumptions.inflation / 100, t); })() : 0;
       return {
         name: item.name,
-        sub: [kindLabel(item.kind), ownerName(p, item.owner), item.bonus > 0 ? `+ ${money(item.bonus)} bonus a year` : null, item.shares > 0 ? `+ ${money(item.shares)} share awards a year` : null, item.kind === 'dbpension' || item.kind === 'annuity' ? null : untilText(item, p), grow, noteText(item)].filter(Boolean).join(' · '),
+        sub: [kindLabel(item.kind), ownerName(p, item.owner), item.bonus > 0 ? `+ ${money(item.bonus)} bonus a year` : null, item.shares > 0 ? `+ ${money(item.shares)} share awards a year` : null, item.kind === 'dbpension' || item.kind === 'annuity' ? null : untilText(item, p).replace(/(, )?for good$/, ''), grow].filter(Boolean).join(' · '),
         value: item.kind === 'dbpension' ? `${money(db)} a year` : item.kind === 'annuity' ? `${money(item.amount)} a year` : incomeValue(item, p).main,
         valueSub: item.kind === 'dbpension' || item.kind === 'annuity' ? (inPayment(item, p) ? 'now, rising with prices' : `from ${item.startAge}, today’s money`) : [item.tax === 'none' ? (item.kind === 'salary' ? 'take-home' : 'no tax') : item.tax === 'uk' ? 'before tax' : `after ${item.taxRate}% tax`, incomeValue(item, p).other].filter(Boolean).join(' · '),
       };
     };
     const items = p.income.map(item => viewOrEdit(item.id, 'income', item.kind === 'dbpension' || item.kind === 'annuity' ? '--s4' : '--s1', line(item), () => editorOf(item)));
     return [
-      sectionHead('income', 'Income', 'Salaries, rent, gifts and pensions, as at the date above; each grows from there. Click one to change it.'),
+      sectionHead('income', 'Income', ''),
       sectionSummary('income', () => [['Coming in this year', `${money(inOutSeries()[0].inn / 12)} a month`, 'after tax and pension contributions'], ['From work', `${money(p.income.filter(i => i.kind === 'salary' || i.kind === 'self').reduce((acc, i) => acc + E.incomeAfterCosts(i, p, 0), 0) / 12)} a month`, 'pay and self-employed profit, as entered'], ['Other income', `${money(p.income.filter(i => i.kind !== 'salary' && i.kind !== 'self').reduce((acc, i) => acc + E.incomeAfterCosts(i, p, 0), 0) / 12)} a month`, 'rent, gifts, pensions now']]),
       h('div', { class: 'sum-list' }, items.length ? items : h('p', { class: 'sub' }, 'No income yet.')),
       h('div', { class: 'add-row' }, KIND_LABELS.map(([kind, label]) => h('button', { type: 'button', class: 'btn small', onclick: () => {
@@ -5822,7 +5912,7 @@
       const amt = E.streamAt(item, p, 0);
       return viewOrEdit(item.id, 'expenses', (item.key || '').startsWith('life:') ? '--s7' : '--s5', {
         name: item.name,
-        sub: [item.category, untilText(item, p), item.inflationLinked ? null : `rises ${item.growth}% a year`, amt <= 0 ? 'not this year' : null, noteText(item)].filter(Boolean).join(' · '),
+        sub: [item.category, untilText(item, p).replace(/(, )?for good$/, ''), item.inflationLinked ? null : `rises ${item.growth}% a year`, amt <= 0 ? 'not this year' : null].filter(Boolean).join(' · '),
         value: `${money(item.amount)} a ${item.freq === 'month' ? 'month' : 'year'}`,
       }, () => h('div', { class: 'rows' }, rowOf(item)));
     });
@@ -5843,7 +5933,7 @@
         const later2 = q.expenses.filter(e => E.streamAt(e, q, 0) <= 0).length;
         return [['Spending this year', `${money(now2 / 12)} a month`, `${money(now2)} a year`], life2 > 0.5 ? ['Of which future costs', `${money(life2 / 12)} a month`, 'from Future costs'] : null, later2 ? ['Starting later', `${later2} item${later2 === 1 ? '' : 's'}`, 'not paid this year'] : null];
       }),
-      h('p', { class: 'hint', style: 'margin:0 0 10px' }, `Today’s prices, rising with inflation unless an item says otherwise. Mortgage payments are under Accounts.${adjust.length ? ` Your saving strategy has this list ${adjust.join(' and ')}.` : ''} Click an item to change it.`),
+      h('p', { class: 'hint', style: 'margin:0 0 10px' }, adjust.length ? `Your saving strategy has this list ${adjust.join(' and ')}.` : ''),
       rows.length
         ? h('div', { class: 'sum-list' }, rows)
         : h('p', { class: 'sub' }, 'No spending yet. The check-up walks you through it.'),
@@ -5854,7 +5944,7 @@
     const p = plan();
     const KIND = { expense: 'Spend', income: 'Receive', overpay: 'Pay off a loan' };
     const rows = p.events.slice().sort((a, b) => a.year - b.year).map(ev => viewOrEdit(ev.id, 'events', ev.kind === 'income' ? '--s3' : ev.kind === 'overpay' ? '--s8' : '--s7',
-      { name: ev.name, sub: [KIND[ev.kind], noteText(ev)].filter(Boolean).join(' · '), value: `${ev.kind === 'income' ? '+' : '−'}${money(ev.amount)}`, valueSub: `in ${ev.year}, today’s money` }, () => h('div', { class: 'rows events' }, h('div', { class: 'row-item', style: `--item-color:${cssVar(ev.kind === 'income' ? '--s3' : ev.kind === 'overpay' ? '--s8' : '--s7')}` },
+      { name: ev.name, sub: [ev.kind === 'expense' ? null : KIND[ev.kind], noteText(ev)].filter(Boolean).join(' · '), value: `${ev.kind === 'income' ? '+' : '−'}${money(ev.amount)}`, valueSub: `in ${ev.year}` }, () => h('div', { class: 'rows events' }, h('div', { class: 'row-item', style: `--item-color:${cssVar(ev.kind === 'income' ? '--s3' : ev.kind === 'overpay' ? '--s8' : '--s7')}` },
       h('div', { class: 'row-main' },
         h('div', { class: 'name-cell' }, h('input', { type: 'text', class: 'name', value: ev.name, 'aria-label': 'Event name', oninput: e => { ev.name = e.target.value; schedule(); } })),
         selectInput([['expense', 'Spend'], ['income', 'Receive'], ['overpay', 'Pay off a loan']], ...bind(ev, 'kind'), { rerender: 'events', label: 'Kind' }),
@@ -5865,7 +5955,7 @@
         deleteButton(`Remove ${ev.name}`, () => removeFrom(p.events, ev, 'events'))),
       h('div', { class: 'row-note' }, noteField(ev))))));
     return [
-      sectionHead('events', 'One-off events', "A new car, a wedding, an inheritance, a lump-sum mortgage overpayment. Amounts are in today's money and rise with inflation to the year they happen.",
+      sectionHead('events', 'One-off events', "In today's money",
         h('button', { type: 'button', class: 'btn small', onclick: () => { const ev = E.normalizePlan({ ...p, events: [{ name: 'New event', kind: 'expense', year: p.startYear + 1, amount: 0 }] }).events[0]; p.events.push(ev); editing.add(ev.id); renderSection('events'); refresh(); showNew(ev.id); } }, '+ Add event')),
       rows.length
         ? h('div', { class: 'sum-list' }, rows)
@@ -6103,11 +6193,11 @@
 
     const add = type => h('button', { type: 'button', class: 'btn small', onclick: () => addAccountOf(type) }, `+ ${ACCOUNT_LABELS[type]}`);
     return [
-      sectionHead('accounts', 'Accounts', `What you had and owed on ${fmtDate(asOf())}. The yearly review brings them up to date; for a quick update between reviews, use Update balances on Home.`),
+      sectionHead('accounts', 'Accounts', `On ${fmtDate(asOf())}`),
       sectionSummary('accounts', () => {
         const c = plan().accounts.filter(a => !a.excluded && !notYet(a));
         const o1 = c.filter(a => a.type !== 'debt').reduce((acc, a) => acc + a.balance, 0), o2 = c.filter(a => a.type === 'debt').reduce((acc, a) => acc + a.balance, 0);
-        return [['You own', money(o1), `on ${fmtDate(asOf())}`], ['You owe', money(o2), 'mortgage and loans'], ['Net worth', money(o1 - o2), `today about ${money(model.est.netWorth)}`]];
+        return [['You own', money(o1), ''], ['You owe', money(o2), 'mortgage and loans'], ['Net worth', money(o1 - o2), `today about ${money(model.est.netWorth)}`]];
       }),
       h('div', { class: 'sum-list' }, items),
       more('accounts-add', '+ Add an account', h('div', { class: 'add-row' }, Object.keys(ACCOUNT_LABELS).map(add))),
@@ -6117,7 +6207,7 @@
   function renderStrategy() {
     const s = plan().strategy;
     return [
-      sectionHead('strategy', 'Saving strategy', 'The order money left over goes in: the cash buffer, mortgage overpayments, Lifetime ISAs, ISAs, then a general investment account.'),
+      sectionHead('strategy', 'Saving strategy', ''),
       h('div', { class: 'fields' },
         field('Cash buffer to keep', moneyInput(() => s.cashReserve, v => { s.cashReserve = v; s.autoBuffer = false; }, { label: 'Cash buffer to keep' }), s.autoBuffer ? 'Three months of your spending and debt payments, until you type your own amount. Topped up first; spent last in retirement.' : 'Topped up first; spent last in retirement.'),
         field('Overpay mortgage with', numInput(...bind(s, 'overpayPct'), { min: 0, max: 100, step: 5, suffix: '%' }), 'Share of the surplus. Try a range in Scenarios.'),
@@ -6136,7 +6226,7 @@
           field('Spend less from age', numInput(...bind(s, 'slowDownAge'), { min: 0, max: 110 }), '0 = never. Future costs (in Spending) can set this.'),
           field('Spending from then', numInput(...bind(s, 'slowDownPct'), { min: 0, max: 200, step: 5, suffix: '%' }), 'Of normal spending.'))),
       reservesEditor(),
-      h('p', { class: 'sub', style: 'margin-top:12px' }, 'In retirement, money comes from: cash above the buffer → pensions up to each person’s tax-free allowance → a big pot also at the basic rates (20%, or up to 21% in Scotland), at a pace that would last the plan → general investment account → ISAs → pension taxed at 40% or more → the cash buffer.'),
+      more('draw-order', 'What is used first in retirement', h('p', { class: 'sub' }, 'In retirement, money comes from: cash above the buffer → pensions up to each person’s tax-free allowance → a big pot also at the basic rates (20%, or up to 21% in Scotland), at a pace that would last the plan → general investment account → ISAs → pension taxed at 40% or more → the cash buffer.')),
     ];
   }
 
@@ -6199,7 +6289,7 @@
     const add = addReserveOf;
     return h('div', { class: 'reserves-edit', id: 'reservesEdit' },
       h('div', { class: 'sub-fields' }, h('h3', {}, 'Money set aside')),
-      h('p', { class: 'hint' }, 'Mark the part of an account that is spoken for, so Present shows what is free to use. The plan already counts what each pot pays for (the cash buffer, one-off costs and the spending list), so nothing is taken twice.'),
+      h('p', { class: 'hint' }, 'The part of an account that is spoken for.'),
       rows,
       h('div', { class: 'add-row' },
         h('button', { type: 'button', class: 'btn small', onclick: () => add('emergency') }, '+ Emergency fund'),
@@ -6225,13 +6315,13 @@
 
   function renderMarket() {
     const a = plan().assumptions;
-    const out = [sectionHead('market', 'Markets & inflation', 'Long-run averages. The main ones are below; the rest are under “More options”.')];
+    const out = [sectionHead('market', 'Markets & inflation', 'Long-run averages')];
     if (MARKET) {
       const sg = MARKET.suggested;
       out.push(h('div', { class: 'market-card' },
         h('h3', {}, `Latest UK data (as of ${MARKET.asOf})`),
         h('ul', {}, Object.values(MARKET.series).map(sr => h('li', {}, h('span', {}, sr.label, ' ', h('a', { href: sr.source, target: '_blank', rel: 'noopener noreferrer' }, 'source')), h('strong', {}, `${sr.value}% (${sr.date})`)))),
-        h('p', { class: 'sub' }, 'Today’s figures move a lot from year to year; a plan over decades needs long-run averages instead:'),
+        h('p', { class: 'sub' }, 'Suggested long-run averages:'),
         h('div', { class: 'table-wrap' }, h('table', { class: 'data mk-table' },
           h('thead', {}, h('tr', {}, ['', 'Today', 'For your plan', 'Why'].map(t => h('th', { scope: 'col' }, t)))),
           h('tbody', {}, [
@@ -6282,15 +6372,15 @@
     const region = plan().household.region;
     const rows = R.bandTable(region).map(b => ({ cells: [b.name, `${money(b.from + (b.from ? 1 : 0))} – ${b.to === Infinity ? 'and above' : money(b.to)}`, `${Math.round(b.rate * 100)}%`] }));
     return [
-      sectionHead('tax', `Tax rules (${R.TAX_YEAR})`, plan().household.ignoreTax ? 'UK tax is switched off for this household (see Household), so none of this is applied. Flat rates on individual incomes still are.' : `${R.INCOME_TAX[region].label} income tax on earnings, pensions and other income.`),
+      sectionHead('tax', `Tax rules (${R.TAX_YEAR})`, plan().household.ignoreTax ? 'UK tax is switched off for this household' : `${R.INCOME_TAX[region].label} income tax`),
       h('div', { class: 'table-wrap rules-table' }, table(['Band', 'Income', 'Rate'], rows)),
-      h('ul', { class: 'sub', style: 'margin-top:12px;padding-left:18px;display:grid;gap:4px' },
+      more('tax-more', 'The other rules', h('ul', { class: 'sub', style: 'margin-top:12px;padding-left:18px;display:grid;gap:4px' },
         h('li', {}, `Personal allowance falls by £1 for every £2 of income over ${money(R.PA_TAPER_START)}.`),
         h('li', {}, `National Insurance: ${R.NI.mainRate * 100}% on earnings between ${money(R.NI.primaryThreshold)} and ${money(R.NI.upperEarningsLimit)}, ${R.NI.upperRate * 100}% above. Stops at State Pension age.`),
         h('li', {}, `Capital gains (UK-wide rates): ${money(R.CGT.annualExempt)} tax-free each, then ${R.CGT.basicRate * 100}% or ${R.CGT.higherRate * 100}%.`),
         h('li', {}, `Pensions: 25% tax-free up to ${money(R.LUMP_SUM_ALLOWANCE)} each; the rest is taxed as income. Annual allowance ${money(R.PENSION_ANNUAL_ALLOWANCE)}.`),
         h('li', {}, `Thresholds frozen until April ${R.FREEZE_UNTIL}. Salary sacrifice NI saving capped at ${money(R.SACRIFICE_NI_CAP)} a year from April ${R.SACRIFICE_NI_CAP_FROM}.`),
-        h('li', {}, 'Not worked out: tax on dividends and savings interest, tax on rent beyond what you enter, and the tapered annual allowance for very high incomes. Inheritance tax is only estimated on what is left at the end; the Child Benefit charge is counted when the plan has an income called “Child Benefit”.')),
+        h('li', {}, 'Not worked out: tax on dividends and savings interest, tax on rent beyond what you enter, and the tapered annual allowance for very high incomes. Inheritance tax is only estimated on what is left at the end; the Child Benefit charge is counted when the plan has an income called “Child Benefit”.'))),
     ];
   }
 
@@ -6678,13 +6768,13 @@
     const slides = list.map(sg => h('article', { class: `sg-card ${sg.tone}`, 'data-insight': sg.id },
       h('div', { class: 'sg-top' }, h('span', { class: 'sg-ico' }, glyph(sg.icon)), h('span', { class: 'eyebrow' }, sg.eyebrow)),
       h('h3', {}, sg.title),
-      h('p', {}, sg.text),
+      brief(sg.text),
       h('div', { class: 'sg-actions' },
         sg.action ? h('button', { type: 'button', class: 'btn small primary', onclick: sg.action[1] }, sg.action[0]) : null,
         h('button', { type: 'button', class: 'linkish', 'aria-label': `Hide: ${sg.title}`, onclick: () => hide(sg.id) }, sg.tone === 'guide' ? 'Not now' : 'Already sorted'))));
     setKids($('#ovInsights'),
       h('div', { class: 'do-head' }, h('h3', {}, 'Worth a look'),
-        h('p', { class: 'sub' }, `${list.length ? `${list.length} suggestion${list.length === 1 ? '' : 's'} and guides, most important first.` : 'Nothing to look at right now.'} Rules of thumb for ${R.TAX_YEAR}, not financial advice.`)),
+        h('p', { class: 'sub' }, list.length ? '' : 'Nothing right now')),
       list.length ? h('div', { class: 'sg-grid' }, slides.slice(0, 4)) : null,
       slides.length > 4 ? more('advice-more-sg', `${slides.length - 4} more`, h('div', { class: 'sg-grid' }, slides.slice(4))) : null,
       h('div', { class: 'sg-foot' },
@@ -7515,7 +7605,7 @@
         text: 'Swap the estimates for real numbers, see how close last year’s plan was, and roll every scenario on a year.', actions: [['Start review', () => openReview()]] });
     } else if (days >= 30) {
       out.push({ id: 'update', icon: 'clock', tone: 'accent', title: `Your figures are ${days >= 60 ? `${Math.round(days / 30.4)} months` : `${Math.round(days / 7)} weeks`} old`,
-        text: `Last updated ${fmtDate(lastUpdate)}. Update a few balances from your banking apps, or do a full review.`,
+        text: `Last updated ${fmtDate(lastUpdate)}`,
         actions: [['Update balances', openUpdate], ['Full review', () => openReview()]] });
     }
     for (const w of model.warnings) out.push({ id: `w:${w}`, icon: 'warn', tone: 'warn', title: 'Check your plan', text: w, actions: [] });
@@ -8829,10 +8919,10 @@
         group.total ? h('tr', { class: 'total' }, h('td', {}, group.total.label), h('td', { class: 'num' }, g(group.total.value)), h('td', { class: 'num' }, monthly ? g(group.total.value / 12) : ''), h('td', { class: 'note' }, monthly && / a month$/.test(group.total.note) ? '' : group.total.note)) : null));
     const MONTHLY = { in: true, off: true, out: true, save: true, draw: true, pension: true, debt: false, end: false };
     const yearSection = y => h('section', { class: 'doc-year', id: `doc-${y.year}` },
-      h('h2', {}, String(y.year), h('small', {}, `${planYearSpan(d.meta.asOf, y.t) ? `${fmtDate(planYearSpan(d.meta.asOf, y.t).from)} to ${fmtDate(planYearSpan(d.meta.asOf, y.t).to)} · ` : ''}${y.ages.map(a => `${a.name === 'You' ? 'You' : a.name} ${a.age}`).join(' · ')} · ${y.phase === 'working' ? 'working' : y.phase === 'part' ? 'one of you working' : 'retired'}`)),
+      h('h2', {}, String(y.year), h('small', {}, `${yearDates(d.meta.asOf, y.t) ? `${fmtDate(yearDates(d.meta.asOf, y.t).from)} to ${fmtDate(yearDates(d.meta.asOf, y.t).to)} · ` : ''}${y.ages.map(a => `${a.name === 'You' ? 'You' : a.name} ${a.age}`).join(' · ')} · ${y.phase === 'working' ? 'working' : y.phase === 'part' ? 'one of you working' : 'retired'}`)),
       docYears === -2 && y === d.years.find(z => z.t >= 10) ? h('p', { class: 'doc-explain doc-skip' }, 'From here every fifth year is written out; the years between follow the same pattern. “Every year” under “Years written out” writes them all.') : null,
       h('p', { class: 'doc-headline' }, y.headline),
-      y.net ? h('p', { class: 'doc-sub' }, `By ${planYearSpan(d.meta.asOf, y.t) ? fmtDate(planYearSpan(d.meta.asOf, y.t).to) : 'the end of the year'}, net worth is about ${g(y.net.value)} (${g(y.net.real)} in today’s money) on average returns${y.net.low !== null && y.net.high !== null ? `; in a bad run of markets about ${g(y.net.low)}, in a good run about ${g(y.net.high)}` : ''}.`) : null,
+      y.net ? h('p', { class: 'doc-sub' }, `By ${yearDates(d.meta.asOf, y.t) ? fmtDate(yearDates(d.meta.asOf, y.t).to) : 'the end of the year'}, net worth is about ${g(y.net.value)} (${g(y.net.real)} in today’s money) on average returns${y.net.low !== null && y.net.high !== null ? `; in a bad run of markets about ${g(y.net.low)}, in a good run about ${g(y.net.high)}` : ''}.`) : null,
       y.changes.length ? h('div', { class: 'doc-box new' }, h('h3', {}, y.t === 0 ? 'Worth knowing this year' : 'New this year'), h('ul', {}, y.changes.map(c => h('li', {}, c)))) : null,
       y.todo.length ? h('div', { class: 'doc-box todo' }, h('h3', {}, 'To do this year'), h('ul', {}, y.todo.map(s => h('li', {}, h('strong', {}, s.title), s.text ? ` ${s.text}` : '')))) : null,
       y.split.length ? h('div', { class: 'doc-glance' },
@@ -8845,8 +8935,8 @@
           (() => { const box = h('div', { class: 'doc-plot' }); // Ten years back and fifteen on: the whole plan on one scale would flatten the early years.
             const from = Math.max(0, y.t + 1 - 10), to = Math.min(pic.years.length, Math.max(y.t + 1 + 16, from + 26)), cut = v => v.slice(from, to);
             box.innerHTML = SV.plot({ width: twoCol ? Math.round(W / 2 - 14) : W, height: 130, xs: cut(pic.years), bands: fan.slice(0, 1).map(f => ({ ...f, lower: cut(f.lower), upper: cut(f.upper) })), lines: [{ label: 'Net worth', color: '--s1', values: cut(pic.net) }], here: y.t + 1 - from, label: `Net worth around ${y.year}, with the year marked` }); return box; })()) : null) : null,
-      h('div', { class: 'doc-groups' }, y.groups.map(gr => h('div', { class: 'doc-group' }, h('h3', {}, gr.id === 'end' && planYearSpan(d.meta.asOf, y.t) ? `Where you should be on ${fmtDate(planYearSpan(d.meta.asOf, y.t).to)}` : gr.title), h('p', { class: gr.id === 'save' || gr.id === 'draw' ? 'doc-explain' : 'doc-explain rep' }, gr.explain), table(gr, MONTHLY[gr.id]),
-        gr.id === 'end' && y.holdings.length > 1 ? [h('p', { class: 'doc-explain' }, `What you own ${planYearSpan(d.meta.asOf, y.t) ? `on ${fmtDate(planYearSpan(d.meta.asOf, y.t).to)}` : `at the end of ${y.year}`}, by kind${y.owed > 0.5 ? ` (before taking off the ${g(y.owed)} still owed)` : ''}.`), bar(y.holdings, false)] : null))));
+      h('div', { class: 'doc-groups' }, y.groups.map(gr => h('div', { class: 'doc-group' }, h('h3', {}, gr.id === 'end' && yearDates(d.meta.asOf, y.t) ? `Where you should be on ${fmtDate(yearDates(d.meta.asOf, y.t).to)}` : gr.title), h('p', { class: gr.id === 'save' || gr.id === 'draw' ? 'doc-explain' : 'doc-explain rep' }, gr.explain), table(gr, MONTHLY[gr.id]),
+        gr.id === 'end' && y.holdings.length > 1 ? [h('p', { class: 'doc-explain' }, `What you own ${yearDates(d.meta.asOf, y.t) ? `on ${fmtDate(yearDates(d.meta.asOf, y.t).to)}` : 'at the end of the year'}, by kind${y.owed > 0.5 ? ` (before taking off the ${g(y.owed)} still owed)` : ''}.`), bar(y.holdings, false)] : null))));
     const decades = [];
     for (const y of d.years) if (y.t === 0 || y.year % 5 === 0) decades.push(y.year);
     const only = docYears === -1;   // just the sheet to act on
@@ -8856,11 +8946,11 @@
       h('p', { class: 'doc-sub' }, only ? 'The short version, to keep in sight. The full plan, with every year’s figures, is under “Years written out” at the top.' : 'The short version, to keep in sight. Each year’s page further on has the figures behind it.'),
       sh.now.length ? h('div', { class: 'doc-box todo' }, h('h3', {}, 'Now'), h('p', { class: 'doc-explain' }, 'Set these up this month; most then run by themselves.'), doList(sh.now)) : null,
       sh.tax.length ? h('div', { class: 'doc-box todo' }, h('h3', {}, 'Before the tax year ends'), doList(sh.tax)) : null,
-      sh.next ? h('div', { class: 'doc-box todo' }, h('h3', {}, planYearSpan(d.meta.asOf, 1) ? `Next year (${sh.next.year}: from ${fmtDate(planYearSpan(d.meta.asOf, 1).from)})` : `Next year (${sh.next.year})`),
+      sh.next ? h('div', { class: 'doc-box todo' }, h('h3', {}, yearDates(d.meta.asOf, 1) ? `Next year (${sh.next.year}: from ${fmtDate(yearDates(d.meta.asOf, 1).from)})` : `Next year (${sh.next.year})`),
         sh.next.todo.length ? doList(sh.next.todo) : h('p', {}, 'Nothing new to set up: carry on as this year.'),
         sh.next.changes.length ? [h('p', { class: 'doc-explain' }, 'What is different next year:'), h('ul', {}, sh.next.changes.map(c => h('li', {}, c)))] : null) : null,
       // The four years after that, each in a few lines: what to set up and what is different.
-      (sh.later || []).map(y => h('div', { class: 'doc-box later' }, h('h3', {}, planYearSpan(d.meta.asOf, y.t) ? `${y.year} (from ${fmtDate(planYearSpan(d.meta.asOf, y.t).from)})` : String(y.year)),
+      (sh.later || []).map(y => h('div', { class: 'doc-box later' }, h('h3', {}, yearDates(d.meta.asOf, y.t) ? `${y.year} (from ${fmtDate(yearDates(d.meta.asOf, y.t).from)})` : String(y.year)),
         y.todo.length ? doList(y.todo) : h('p', {}, 'Nothing new to set up: carry on as the year before.'),
         y.changes.length ? [h('p', { class: 'doc-explain' }, 'What is different that year:'), h('ul', {}, y.changes.map(c => h('li', {}, c)))] : null)),
       d.everyYear.length ? h('div', { class: 'doc-box new' }, h('h3', {}, 'Every year'), doList(d.everyYear)) : null);

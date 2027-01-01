@@ -66,11 +66,11 @@ async function editAll(page, section) {
   for (let i = 0; i < 40 && await rows.count(); i++) { await rows.first().click(); await page.waitForTimeout(20); }
 }
 
-// Home portfolio: groups (available now, locked away…) start folded; open them all.
+// Home portfolio: kinds of account start folded; open them all.
 async function openGroups(page) {
   // The portfolio is on Present.
   if (!(await page.locator('#homePortfolio').isVisible())) await tab(page, 'present');
-  const rows = page.locator('#homePortfolio .pf-row.access:not(.open)');
+  const rows = page.locator('#homePortfolio .pf-row.type:not(.open)');
   for (let i = 0; i < 8 && await rows.count(); i++) { await rows.first().click(); await page.waitForTimeout(30); }
 }
 

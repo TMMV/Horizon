@@ -205,7 +205,7 @@
       dismissed: [],
       guides: {},
       // Actual pounds of each year by default (as in a spreadsheet: spending visibly rises with prices).
-      settings: { realDollars: false, runs: 1000, seed: 42, theme: 'light', confidence: 90, lastSaved: null, showTo: 0, inOutReal: false, inOutView: 'spend', flowView: 'month', flowTable: false, ruleEquity: false, ruleKind: {}, todoDone: {} },
+      settings: { realDollars: false, runs: 1000, seed: 42, theme: 'light', confidence: 90, lastSaved: null, showTo: 0, inOutReal: false, inOutView: 'spend', flowView: 'month', flowTable: false, pfView: 'account', yearDates: false, ruleEquity: false, ruleKind: {}, todoDone: {} },
     };
   }
 
@@ -672,9 +672,11 @@
         showTo: st.showTo === 0 ? 0 : Math.min(120, Math.max(50, Math.round(num(st.showTo, ds.showTo)))),
         inOutReal: !!st.inOutReal,   // Home "Money in and out": today's money (true) or actual pounds (false)
         inOutView: oneOf(st.inOutView, ['spend', 'all'], 'spend'),   // Money in and out: spending, or where it all goes
+        pfView: oneOf(st.pfView, ['account', 'type'], 'account'),   // the portfolio by account, or by shares, bonds, cash and property
         flowView: oneOf(st.flowView, ['month', 'year'], 'month'),   // Present: the flow a month or a year
         flowTable: st.flowTable === true,   // Present: the flow as a table
         // The 50/30/20 rule: count what is paid off a debt as saving (not only what is overpaid), and costs switched between need and fun (by name).
+        yearDates: st.yearDates === true,
         ruleEquity: st.ruleEquity === true,
         ruleKind: Object.fromEntries(Object.entries(st.ruleKind && typeof st.ruleKind === 'object' ? st.ruleKind : {}).filter(([k, v]) => k && k.length <= 120 && (v === 'need' || v === 'fun')).slice(0, 200)),
         // Next steps: checklist steps ticked, by "when|title", with the date ticked.

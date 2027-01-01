@@ -69,14 +69,20 @@
     const now = (E.todayISO ? E.todayISO() : new Date().toISOString()).slice(0, 7);
     const startsAfterToday = item => `${item.fromYear}-${String(item.fromMonth).padStart(2, '0')}` > now;
     const notYet = [];
+    // Income taxed at a flat rate of the user's own (rent from abroad, say) is shown as what arrives:
+    // the rate is a rule of thumb, not a tax to follow. What was taken off it, for the tax total:
+    let flatOff = 0;
     const kindLabel = { rental: 'Rent', dbpension: 'Pension', annuity: 'Annuity', dividends: 'Dividends', other: 'Other income' };
     if (otherTotal > 0.5) {
       if (rawOther > 0.5) {
         for (const x of others) {
-          const value = otherTotal * x.value / rawOther;
+          const before = otherTotal * x.value / rawOther;
+          const value = E.taxOf(x.item, plan) === 'flat' ? before * (1 - (x.item.taxRate || 0) / 100) : before;
+          flatOff += before - value;
+          if (value <= 0.5) continue;
           const pt = partOf(x.item, value);
           if (o.now && pt.starts && startsAfterToday(x.item)) { notYet.push({ label: x.item.name || kindLabel[x.item.kind] || 'Other income', value, full: pt.full, when: pt.when, year: x.item.fromYear }); continue; }
-          sources.push({ id: `inc-${x.item.id}`, label: x.item.name || kindLabel[x.item.kind] || 'Other income', value, rental: x.item.kind === 'rental', ...partOf(x.item, value) });
+          sources.push({ id: `inc-${x.item.id}`, label: x.item.name || kindLabel[x.item.kind] || 'Other income', value, ...partOf(x.item, value) });
         }
       } else sources.push({ id: 'inc-other', label: 'Other income', value: otherTotal });
     }
@@ -95,9 +101,9 @@
     }
     if ((r.withdrawals || 0) > 0.5) sources.push({ id: 'from-savings', label: 'From savings', value: r.withdrawals, savings: true });
 
-    // Tax and pension taken off, by where they come from. Each person's income tax and NI; the
-    // flat tax on rent; whatever is left of the projection's total goes with the largest pay.
-    const taxTotal = Math.max(0, (r.taxes || 0) - (r.withdrawTax || 0));
+    // Tax and pension taken off, by where they come from. Each person's income tax and NI; whatever
+    // is left of the projection's total goes with the largest pay.
+    const taxTotal = Math.max(0, (r.taxes || 0) - (r.withdrawTax || 0) - flatOff);
     const employee = Math.max(0, r.saved - (r.extraPension || 0) - r.toCash - r.toIsa - r.toGia - (r.toLisa || 0) - (r.toPension || 0) - (r.sharesKept || 0));
     const tax = {}, pen = {};
     // A person's income tax and NI is shared between their pay and their business by size.
@@ -109,9 +115,6 @@
       const pay = mine.find(s => s.id.startsWith('pay-'));
       if (pay) pen[pay.id] = pre.people[i].employee[t] || 0;
     });
-    const rentals = sources.filter(s => s.rental);
-    const rentTotal = rentals.reduce((acc, s) => acc + s.value, 0);
-    for (const s of rentals) tax[s.id] = (r.flatTax || 0) * s.value / rentTotal;
     const biggest = sources.filter(s => !s.savings && !s.net).sort((a, b) => b.value - a.value)[0];
     const settle = (map, total) => {
       const sum = Object.values(map).reduce((acc, v) => acc + v, 0);
@@ -234,14 +237,14 @@
     const used = nodes.filter(n => kept.has(n.id));
     return {
       nodes: used, links,
-      totals: { coming: sources.reduce((acc, s) => acc + s.value, 0), tax: taxTotal, pension: employee, takeHome, spending, mortgage, saved: savedAll, year: r.year, notYet, split },
+      totals: { coming: sources.reduce((acc, s) => acc + s.value, 0), tax: taxTotal, flatOff, pension: employee, takeHome, spending, mortgage, saved: savedAll, year: r.year, notYet, split },
     };
   }
 
   // ---------------------------------------------------------------- the 50/30/20 rule of thumb
 
   // Is a cost a need or fun, from its name? What is not recognised is a need.
-  const FUN = /holiday|travel\b|\btrip|eating out|restaurant|takeaway|take-away|coffee|meal.?kit|hello ?fresh|gousto|streaming|netflix|spotify|subscription|membership|monzo|revolut|starling|pocket money|spending money|charity|donation|gift|birthday|christmas|hobb|nights? out|entertainment|cinema|\bfun\b|extras|treat|\bgym\b|\bsports?\b|garden|\bpub\b|weekend|\bcraft|games?\b/i;
+  const FUN = /holiday|travel\b|\btrip|eating out|restaurant|takeaway|take-away|coffee|meal.?kit|hello ?fresh|gousto|streaming|netflix|spotify|subscription|membership|monzo|revolut|starling|pocket money|spending money|charity|donation|gift|birthday|christmas|hobb|nights? out|entertainment|cinema|\bfun\b|extras|treat|\bgym\b|\bsports?\b|\bpub\b|weekend|\bcraft|games?\b/i;
   const NEED = /insurance|school|nursery|childmind/i;
   const VAGUE = /^(everything|everything else|everyday spending|spending|living costs|other|anything else|general)\b/i;
   const kindOf = name => (FUN.test(name) && !NEED.test(name) ? 'fun' : 'need');
@@ -289,6 +292,25 @@
     return { base, parts, items: items.sort((a, b) => b.value - a.value), vague, drawn };
   }
 
+  // The diagram in the rule's colours: each cost, pension and saving in the colour of what it counts
+  // as, needs listed before fun. colors: { need, fun, save }.
+  function paint(f, r, colors) {
+    const kind = new Map(r.parts.flatMap(p => p.items.map(x => [x.id, p.id])));
+    const nodes = f.nodes.map(n => (kind.has(n.id) ? { ...n, kind: kind.get(n.id), color: colors[kind.get(n.id)] } : { ...n }));
+    // Within spending: needs, then fun; what is put aside last in each.
+    const cost = n => n.id.startsWith('sp-') && n.col === 3;
+    const rank = n => (n.kind === 'fun' ? 2 : 0) + (n.aside ? 1 : 0);
+    const costs = nodes.filter(cost).sort((a, b) => rank(a) - rank(b));
+    const out = nodes.map(n => (cost(n) ? costs.shift() : n));
+    // The boxes they come out of show how much is which.
+    for (const n of out) {
+      if (n.col !== 2) continue;
+      n.mix = f.links.filter(l => l.source === n.id).map(l => ({ node: out.find(q => q.id === l.target), value: l.value }))
+        .sort((a, b) => out.indexOf(a.node) - out.indexOf(b.node)).map(x => ({ color: x.node.color, value: x.value }));
+    }
+    return { ...f, nodes: out, painted: true };
+  }
+
   // ---------------------------------------------------------------- the picture
 
   // Nodes stacked in their columns, scaled so the fullest column fills the height.
@@ -313,6 +335,21 @@
       let y = top;
       for (const n of cs) { const h = Math.max(1, n.value * k); pos[n.id] = { x: xs[c], y, h, n }; y += h + gap; }
     });
+    // The boxes before the last column sit level with what comes out of them, so the bands run
+    // straight across and not over each other.
+    if (ncol > 3) {
+      const cs = cols[ncol - 2];
+      let y = top;
+      for (const n of cs) {
+        const to = data.links.filter(l => l.source === n.id && pos[l.target]).map(l => pos[l.target]);
+        const p = pos[n.id];
+        if (to.length) p.y = (Math.min(...to.map(q => q.y)) + Math.max(...to.map(q => q.y + q.h))) / 2 - p.h / 2;
+        p.y = Math.max(y, p.y);
+        y = p.y + p.h + gap;
+      }
+      let end = H - bottom;
+      for (const n of cs.slice().reverse()) { const p = pos[n.id]; p.y = Math.max(top, Math.min(p.y, end - p.h)); end = p.y - gap; }
+    }
     // Where each link leaves its source and reaches its target, in node order.
     const outY = {}, inY = {};
     for (const id of Object.keys(pos)) { outY[id] = pos[id].y; inY[id] = pos[id].y; }
@@ -325,7 +362,7 @@
       const w = l.value * k;
       const y0 = outY[l.source] + w / 2, y1 = inY[l.target] + w / 2;
       outY[l.source] += w; inY[l.target] += w;
-      paths.push({ l, x0: s.x + nodeW, x1: d.x, y0, y1, w, color: s.n.color === '--muted' ? d.n.color : s.n.color });
+      paths.push({ l, x0: s.x + nodeW, x1: d.x, y0, y1, w, color: s.n.mix || s.n.color === '--muted' ? d.n.color : s.n.color });
     }
     return { W, H, pos, paths, nodeW, k };
   }
@@ -355,17 +392,30 @@
     // Money put aside is striped, in the colour it would have. The pictures on one page need ids of their own (o.uid).
     const stripes = new Map();
     const striped = c => { if (!stripes.has(c)) stripes.set(c, `${o.uid || 'sk'}-stripe-${stripes.size}`); return `url(#${stripes.get(c)})`; };
+    // A box of several kinds: its colours one above the other, by amount.
+    const mixes = [];
+    const mixed = n => {
+      const runs = [];
+      for (const m of n.mix) { const last = runs[runs.length - 1]; if (last && last.color === m.color) last.value += m.value; else runs.push({ ...m }); }
+      if (runs.length < 2) return runs.length ? col(runs[0].color) : col(n.color);
+      const sum = runs.reduce((acc, m) => acc + m.value, 0), id = `${o.uid || 'sk'}-mix-${mixes.length}`;
+      let at = 0;
+      mixes.push(`<linearGradient id="${esc(id)}" x1="0" y1="0" x2="0" y2="1">${runs.map(m => { const a = at / sum; at += m.value; return [a, at / sum].map(v => `<stop offset="${v.toFixed(4)}" stop-color="${col(m.color)}"/>`).join(''); }).join('')}</linearGradient>`);
+      return `url(#${id})`;
+    };
     const defsAt = parts.length;
     for (const p of L.paths) {
       const mx = (p.x0 + p.x1) / 2;
-      const d = `M${r1(p.x0)},${r1(p.y0)} C${r1(mx)},${r1(p.y0)} ${r1(mx)},${r1(p.y1)} ${r1(p.x1)},${r1(p.y1)}`;
+      // A band as tall as its amount all the way along: two curves and the ends.
+      const hw = Math.max(1, p.w) / 2, a0 = r1(p.y0 - hw), b0 = r1(p.y0 + hw), a1 = r1(p.y1 - hw), b1 = r1(p.y1 + hw), X0 = r1(p.x0), X1 = r1(p.x1), M = r1(mx);
+      const d = `M${X0},${a0} C${M},${a0} ${M},${a1} ${X1},${a1} L${X1},${b1} C${M},${b1} ${M},${b0} ${X0},${b0} Z`;
       const sl = data.nodes.find(n => n.id === p.l.source), tl = data.nodes.find(n => n.id === p.l.target);
-      parts.push(`<path class="sk-link${tl.aside ? ' sk-aside' : ''}" data-from="${esc(p.l.source)}" data-to="${esc(p.l.target)}" d="${d}" fill="none" stroke="${tl.aside ? striped(p.color) : col(p.color)}" stroke-width="${r1(Math.max(1, p.w))}"><title>${esc(`${sl.label} → ${tl.label}: ${fmt(p.l.value)}`)}</title></path>`);
+      parts.push(`<path class="sk-link${tl.aside ? ' sk-aside' : ''}" data-from="${esc(p.l.source)}" data-to="${esc(p.l.target)}" d="${d}" fill="${tl.aside ? striped(p.color) : col(p.color)}"><title>${esc(`${sl.label} → ${tl.label}: ${fmt(p.l.value)}`)}</title></path>`);
     }
     for (const id of Object.keys(L.pos)) {
       const { x, y, h, n } = L.pos[id];
       const title = n.parts && n.parts.length > 1 ? `${n.label}: ${fmt(n.value)} (${n.parts.map(q => `${q.label} ${fmt(q.value)}`).join(', ')})` : `${n.label}: ${fmt(n.value)}`;
-      parts.push(`<g class="sk-node" data-node="${esc(id)}" tabindex="0" role="button" aria-label="${esc(title)}"><rect x="${r1(x)}" y="${r1(y)}" width="${L.nodeW}" height="${r1(h)}" rx="3" fill="${n.aside ? striped(n.color) : col(n.color)}"${n.aside ? ` stroke="${col(n.color)}"` : ''}><title>${esc(title)}</title></rect>`);
+      parts.push(`<g class="sk-node" data-node="${esc(id)}" tabindex="0" role="button" aria-label="${esc(title)}"><rect x="${r1(x)}" y="${r1(y)}" width="${L.nodeW}" height="${r1(h)}" rx="3" fill="${n.aside ? striped(n.color) : n.mix ? mixed(n) : col(n.color)}"${n.aside ? ` stroke="${col(n.color)}"` : ''}><title>${esc(title)}</title></rect>`);
       // Labels: left of the first column, right of the others; the amount under the name when there is room.
       const left = n.col === 0;
       const tx = left ? x - 8 : x + L.nodeW + 8, anchor = left ? 'end' : 'start';
@@ -381,12 +431,12 @@
       }
       parts.push('</g>');
     }
-    if (stripes.size) parts.splice(defsAt, 0, `<defs>${[...stripes].map(([c, id]) => `<pattern id="${esc(id)}" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="4" height="8" fill="${col(c)}"/></pattern>`).join('')}</defs>`);
+    if (stripes.size || mixes.length) parts.splice(defsAt, 0, `<defs>${mixes.join('')}${[...stripes].map(([c, id]) => `<pattern id="${esc(id)}" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="4" height="8" fill="${col(c)}"/></pattern>`).join('')}</defs>`);
     parts.push('</svg>');
     return parts.join('');
   }
 
-  const api = { flows, rule, kindOf, layout, svg, fold, autoHeight };
+  const api = { flows, rule, paint, kindOf, layout, svg, fold, autoHeight };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Sankey = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

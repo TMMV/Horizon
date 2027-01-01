@@ -26,7 +26,8 @@ function balanced(plan) {
   const T = f.totals;
   near(T.coming, T.tax + T.pension + T.takeHome);
   near(T.takeHome, T.spending + T.mortgage + T.saved);
-  near(T.tax, r.taxes - (r.withdrawTax || 0));
+  // Rent with a flat rate of its own comes in as what arrives, so that part is not in the tax box.
+  near(T.tax + T.flatOff, r.taxes - (r.withdrawTax || 0));
   near(T.saved, r.toIsa + (r.toLisa || 0) + r.toGia + r.toCash + r.overpay + (r.toPension || 0) + (r.sharesKept || 0) + (r.hiDebtPay || 0), 2);
   return { f, proj };
 }
@@ -43,6 +44,9 @@ test('the example household: pay and rent in, tax and pensions off, take-home ou
   const net = f.nodes.find(n => n.id.startsWith('net-'));
   assert.ok(net && net.label.endsWith('take-home pay'));
   assert.deepEqual(f.links.filter(l => l.source === net.id).map(l => l.target), ['takehome']);
+  const flat = plan.income.find(i => i.tax === 'flat');
+  assert.deepEqual(f.links.filter(l => l.source === `inc-${flat.id}`).map(l => l.target), ['takehome']);
+  near(f.nodes.find(n => n.id === `inc-${flat.id}`).value, E.incomeAfterCosts(flat, plan, 0) * (1 - flat.taxRate / 100));
   // The mortgage splits into interest and what is paid off.
   near(flowOut(f, 'mortgage'), f.totals.mortgage);
   assert.ok(ids.includes('interest') && ids.includes('repaid'));
